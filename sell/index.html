@@ -261,6 +261,9 @@
 
   <!-- FontAwesome Icons & Google Fonts -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   
   <!-- Stylesheets -->
   <link rel="stylesheet" href="/style.css">
@@ -486,6 +489,7 @@
           </div>
 
           <form id="valuationForm" onsubmit="handleValuationSubmit(event)">
+            <input type="text" id="websiteUrlHp" name="_gotcha" tabindex="-1" autocomplete="off" style="position:absolute;left:-9999px;opacity:0;height:0;width:0;pointer-events:none;" aria-hidden="true">
             <div class="sell-form-grid">
               <!-- Seller Type -->
               <div class="sell-form-field">
@@ -659,8 +663,8 @@
     <div class="container">
       <div class="footer-top-grid">
         <div class="footer-brand-col">
-          <a href="index.html" class="logo-brand">
-            <img src="images/panda_logo.png" alt="Pandota Logo" class="brand-panda-img">
+          <a href="/" class="logo-brand">
+            <img src="/images/panda_logo.png" alt="Pandota Logo" class="brand-panda-img">
             <span>PANDOTA</span>
           </a>
           <p class="footer-tagline">
@@ -713,10 +717,43 @@
     </div>
   </div>
 
-  <script src="/script.js?v=3.6"></script>
+  <script src="/script.js?v=4.0"></script>
 
-  <!-- Valuation Form Processing Logic -->
+  <!-- Valuation Form Processing Logic (First-Party Cloud API + Automatic Fail-Safe) -->
   <script>
+  function escapeValuationHtml(str) {
+    return String(str == null ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function copyValuationSpecs(text, btnEl) {
+    function markCopied() {
+      if (!btnEl) return;
+      var orig = btnEl.innerHTML;
+      btnEl.innerHTML = '<i class="fa-solid fa-circle-check"></i> <span>Copied to Clipboard</span>';
+      setTimeout(function() { btnEl.innerHTML = orig; }, 3000);
+    }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(markCopied).catch(function() {});
+        return;
+      }
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      markCopied();
+    } catch (e) {}
+  }
+
   function handleValuationSubmit(e) {
     e.preventDefault();
 
@@ -731,6 +768,8 @@
     var targetPrice = document.getElementById('targetPrice').value.trim();
     var contact = document.getElementById('sellerContact').value.trim();
     var notes = document.getElementById('extraNotes').value.trim();
+    var hpEl = document.getElementById('websiteUrlHp');
+    var honeypot = hpEl ? hpEl.value.trim() : '';
 
     var submitBtn = document.getElementById('submitValuationBtn');
     var form = document.getElementById('valuationForm');
@@ -741,96 +780,156 @@
       return;
     }
 
-    // Disable button and show sending indicator
     if (submitBtn) {
       submitBtn.disabled = true;
       submitBtn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> <span>Sending Valuation Request...</span>';
     }
 
+    var itemLabel = ((brand ? brand + ' ' : '') + (model || 'Hardware')).trim();
+    var targetDisplay = targetPrice || 'Best Market Offer';
+    var summaryLines = [
+      'Seller Type: ' + sellerType,
+      'Brand: ' + (brand || 'Not specified'),
+      'Model: ' + (model || 'Not specified'),
+      'CPU: ' + (cpu || 'N/A'),
+      'GPU: ' + (gpu || 'N/A'),
+      'RAM & Storage: ' + (specs || 'N/A'),
+      'Condition: ' + condition,
+      'Accessories: ' + (packaging || 'Standard Charger / Box'),
+      'Target Price: ' + targetDisplay,
+      'Reply Email: ' + contact,
+      'Additional Notes: ' + (notes || 'None')
+    ];
+    var specSummaryText = summaryLines.join('\n');
+    window.__pandotaLastValuationSummary = specSummaryText;
+
     var payload = {
-      "Seller Type": sellerType,
-      "Brand / Manufacturer": brand || 'Not specified',
-      "Model / Series": model || 'Not specified',
-      "Processor (CPU)": cpu || 'N/A',
-      "Graphics (GPU)": gpu || 'N/A',
-      "RAM & Storage": specs || 'N/A',
-      "Condition": condition,
-      "Included Accessories": packaging || 'Standard Charger / Box',
-      "Target Price (£)": targetPrice ? ('£' + targetPrice.replace(/[^\d.]/g, '')) : 'Best Market Offer',
-      "Seller Contact Email": contact,
-      "Additional Notes / Manifest": notes || 'None',
-      "_subject": 'New Hardware Valuation Request: ' + (brand ? brand + ' ' : '') + (model || 'Hardware') + ' (' + condition + ')',
-      "_replyto": contact,
-      "_template": 'table',
-      "_captcha": 'false'
+      sellerType: sellerType,
+      brand: brand,
+      model: model,
+      cpu: cpu,
+      gpu: gpu,
+      specs: specs,
+      condition: condition,
+      packaging: packaging,
+      targetPrice: targetPrice,
+      contact: contact,
+      notes: notes,
+      _gotcha: honeypot
     };
 
-    fetch('https://formsubmit.co/ajax/purchasing@pandota.co.uk', {
+    var controller = typeof AbortController === 'function' ? new AbortController() : null;
+    var timer = controller ? setTimeout(function() { controller.abort(); }, 8000) : null;
+
+    fetch('https://messages-pwa.pandota.co.uk/api/public-valuation', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'Accept': 'application/json'
       },
-      body: JSON.stringify(payload)
+      body: JSON.stringify(payload),
+      signal: controller ? controller.signal : undefined
     })
-    .then(function(res) { return res.json(); })
-    .then(function(data) {
-      // Send GA4 Event
+    .then(function(res) {
+      if (timer) clearTimeout(timer);
+      return res.json().catch(function() { return {}; }).then(function(data) {
+        if (!res.ok || !data || data.ok !== true) {
+          throw new Error((data && data.error) || 'Submission unavailable');
+        }
+        return data;
+      });
+    })
+    .then(function() {
       try {
         if (typeof gtag === 'function') {
           gtag('event', 'submit_valuation_request', {
-            'seller_type': sellerType,
-            'brand': brand,
-            'model': model,
-            'condition': condition
+            seller_type: sellerType,
+            brand: brand,
+            model: model,
+            condition: condition
           });
         }
-      } catch(err) {}
+      } catch (err) {}
 
-      // Success: render confirmation card
       var successHtml = '' +
         '<div class="valuation-success-card" id="valuationSuccessCard">' +
           '<div class="valuation-success-icon"><i class="fa-solid fa-circle-check"></i></div>' +
           '<h3>Valuation Request Sent Successfully!</h3>' +
-          '<p>Thank you! Your hardware specifications have been sent directly to our purchasing team at <strong>purchasing@pandota.co.uk</strong>. We will review your details and email you our valuation offer at <strong>' + contact + '</strong> promptly.</p>' +
+          '<p>Thank you! Your hardware specifications have been sent directly to our purchasing team at <strong>purchasing@pandota.co.uk</strong>. We will review your details and email you our valuation offer at <strong>' + escapeValuationHtml(contact) + '</strong> promptly.</p>' +
           '<div class="valuation-success-details">' +
-            '<p><strong>Item:</strong> ' + (brand ? brand + ' ' : '') + (model || 'Hardware') + '</p>' +
-            '<p><strong>Condition:</strong> ' + condition + '</p>' +
-            (cpu ? '<p><strong>CPU:</strong> ' + cpu + '</p>' : '') +
-            (gpu ? '<p><strong>GPU:</strong> ' + gpu + '</p>' : '') +
-            (targetPrice ? '<p><strong>Asking Target:</strong> £' + targetPrice.replace(/[^\d.]/g, '') + '</p>' : '') +
+            '<p><strong>Item:</strong> ' + escapeValuationHtml(itemLabel) + '</p>' +
+            '<p><strong>Condition:</strong> ' + escapeValuationHtml(condition) + '</p>' +
+            (cpu ? '<p><strong>CPU:</strong> ' + escapeValuationHtml(cpu) + '</p>' : '') +
+            (gpu ? '<p><strong>GPU:</strong> ' + escapeValuationHtml(gpu) + '</p>' : '') +
+            (targetPrice ? '<p><strong>Asking Target:</strong> ' + escapeValuationHtml(targetPrice) + '</p>' : '') +
           '</div>' +
           '<button type="button" class="btn-reset-valuation" onclick="resetValuationForm()">' +
             '<i class="fa-solid fa-rotate-left"></i> <span>Submit Another Valuation</span>' +
           '</button>' +
         '</div>';
 
-      form.style.display = 'none';
+      if (form) form.style.display = 'none';
       var header = formWrapper ? formWrapper.querySelector('.sell-form-header') : null;
       if (header) header.style.display = 'none';
-      
-      var existingSuccess = document.getElementById('valuationSuccessCard');
-      if (existingSuccess) existingSuccess.remove();
-      
+
+      var existing = document.getElementById('valuationSuccessCard');
+      if (existing) existing.remove();
       if (formWrapper) formWrapper.insertAdjacentHTML('beforeend', successHtml);
     })
-    .catch(function(err) {
+    .catch(function() {
+      if (timer) clearTimeout(timer);
       if (submitBtn) {
         submitBtn.disabled = false;
         submitBtn.innerHTML = '<i class="fa-solid fa-paper-plane"></i> <span>Submit Valuation Request</span> <i class="fa-solid fa-arrow-right"></i>';
       }
-      alert('Unable to send automatically due to a network issue. Please check your connection or email purchasing@pandota.co.uk directly.');
+
+      // Automatic fail-safe: copy specs and present 1-click pre-filled email
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(specSummaryText).catch(function() {});
+        }
+      } catch (e2) {}
+
+      var mailSubject = 'Hardware Valuation Request - ' + itemLabel + ' (' + condition + ')';
+      var mailtoHref = 'mailto:purchasing@pandota.co.uk?subject=' + encodeURIComponent(mailSubject) + '&body=' + encodeURIComponent(specSummaryText);
+
+      var fallbackHtml = '' +
+        '<div class="valuation-success-card" id="valuationSuccessCard">' +
+          '<div class="valuation-success-icon" style="color:#f59e0b;"><i class="fa-solid fa-envelope-open-text"></i></div>' +
+          '<h3>Send Your Pre-Filled Valuation Email</h3>' +
+          '<p>Our instant submission service timed out, so we copied your specs to your clipboard to make sure nothing was lost. Click below to open your email app pre-addressed to <strong>purchasing@pandota.co.uk</strong>.</p>' +
+          '<pre style="text-align:left;background:rgba(148,163,184,0.12);border:1px solid var(--border);border-radius:10px;padding:14px;font-size:0.85rem;white-space:pre-wrap;margin:16px 0;color:var(--text-main);">' + escapeValuationHtml(specSummaryText) + '</pre>' +
+          '<div style="display:flex;gap:12px;flex-wrap:wrap;justify-content:center;">' +
+            '<a href="' + escapeValuationHtml(mailtoHref) + '" class="btn-submit-valuation" style="text-decoration:none;display:inline-flex;align-items:center;gap:8px;width:auto;padding:14px 24px;">' +
+              '<i class="fa-solid fa-envelope"></i> <span>Open Pre-Filled Email to purchasing@pandota.co.uk</span>' +
+            '</a>' +
+            '<button type="button" class="btn-reset-valuation" onclick="copyValuationSpecs(window.__pandotaLastValuationSummary, this)">' +
+              '<i class="fa-solid fa-copy"></i> <span>Copy Specs Again</span>' +
+            '</button>' +
+            '<button type="button" class="btn-reset-valuation" onclick="resetValuationForm(true)">' +
+              '<i class="fa-solid fa-rotate-left"></i> <span>Try Again</span>' +
+            '</button>' +
+          '</div>' +
+        '</div>';
+
+      if (form) form.style.display = 'none';
+      var header = formWrapper ? formWrapper.querySelector('.sell-form-header') : null;
+      if (header) header.style.display = 'none';
+
+      var existing = document.getElementById('valuationSuccessCard');
+      if (existing) existing.remove();
+      if (formWrapper) formWrapper.insertAdjacentHTML('beforeend', fallbackHtml);
     });
   }
 
-  function resetValuationForm() {
+  function resetValuationForm(keepValues) {
     var form = document.getElementById('valuationForm');
     var formWrapper = document.querySelector('.sell-form-wrapper');
     var successCard = document.getElementById('valuationSuccessCard');
     if (successCard) successCard.remove();
 
     if (form) {
-      form.reset();
+      if (!keepValues) form.reset();
       form.style.display = '';
     }
     var header = formWrapper ? formWrapper.querySelector('.sell-form-header') : null;

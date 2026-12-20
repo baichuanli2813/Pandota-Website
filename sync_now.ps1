@@ -170,7 +170,7 @@ Write-Host "`nCleaning character encodings..."
 & ".\fix_both_encodings.ps1"
 
 # 5. Copy to Pandota Website repository if present
-$targetDir = "C:\Users\User\Desktop\PANDOTA ACOUNTS\Pandota Website"
+$targetDir = $PSScriptRoot
 if (Test-Path $targetDir) {
     Copy-Item -Path ".\style.css" -Destination "$targetDir\style.css" -Force
     Copy-Item -Path ".\index.html" -Destination "$targetDir\index.html" -Force

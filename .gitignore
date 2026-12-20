@@ -1,4 +1,6 @@
-# Temporary scrape dumps
+# Temporary scrape dumps & build output
+_site/
+_legacy_favicon_drafts/
 ebay_page_*.html
 ebay_raw.html
 store.html
@@ -12,5 +14,9 @@ alienware_page.html
 
 # Secrets and Credentials
 ebay_credentials.json
+3dsellers_credentials.json
 .env
 *.secret
+
+# Internal Suite Documentation (do not publish to GitHub Pages)
+ARCHITECTURE.md

@@ -1,343 +1,272 @@
 # ==============================================================================
-# Pandota Ltd - Official Catalog & Inventory Builder
-# Direct High-Speed eBay CDN Images, Dynamic Real-Time Categories (Threshold >= 2), Clean Encodings
+# Pandota Ltd - Official Catalog, Inventory & Homepage Showcase Builder
+# Clean UTF-8 (no BOM), optimized 500px eBay CDN images, accurate 30d views,
+# dynamic categories (>= 2 threshold), live in-stock Hero & Sofa Collage.
 # ==============================================================================
 
-$items = Get-Content -Path "all_82_with_exact_scraped_prices.json" -Raw | ConvertFrom-Json
-$storeListings = Get-Content -Path "all_store_listings.json" -Raw | ConvertFrom-Json
-$cdnMap = @{}
-foreach ($sl in $storeListings) {
-    if ($sl.ItemId -and $sl.ImageUrl) {
-        $cdnMap[$sl.ItemId] = $sl.ImageUrl
+$ErrorActionPreference = "Stop"
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+$scriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
+Push-Location $scriptDir
+
+try {
+    function Read-Utf8Text([string]$path) {
+        return [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8).TrimStart([char]0xFEFF)
     }
-}
 
-$totalCount = $items.Count
-Write-Host "Building inventory.html with dynamic categories (>= 2 threshold) across $totalCount active listings..."
+    function Format-FaIconClass([string]$icon) {
+        $s = if ($icon) { $icon.Trim() } else { "fa-boxes-stacked" }
+        if ($s -match '\b(fa-brands|fa-regular|fa-solid)\b') { return $s }
+        return "fa-solid $s"
+    }
 
-# Recognized brand rules with distinct icons
-$brandDefinitions = @(
-    @{ Name = "Alienware";       Icon = "fa-gamepad";               Pattern = '(?i)\bAlienware\b' },
-    @{ Name = "Dell";            Icon = "fa-desktop";               Pattern = '(?i)\b(Dell|XPS|Precision|Latitude|Inspiron)\b' },
-    @{ Name = "Lenovo";          Icon = "fa-laptop";                Pattern = '(?i)\b(Lenovo|Legion|ThinkPad|LOQ|Yoga|IdeaPad)\b' },
-    @{ Name = "ASUS";            Icon = "fa-microchip";             Pattern = '(?i)\b(ASUS|ROG|Zephyrus|Strix|SCAR|TUF|ZenBook|Flow|ProArt)\b' },
-    @{ Name = "HP";              Icon = "fa-bolt";                  Pattern = '(?i)\b(HP|Omen|Victus|ZBook|EliteBook|Envy|Pavilion|Spectre)\b' },
-    @{ Name = "Sony";            Icon = "fa-camera";                Pattern = '(?i)\b(Sony|Alpha\s*A\d+|SEL\d+|ILCE)\b' },
-    @{ Name = "Microsoft";       Icon = "fa-tablet-screen-button";  Pattern = '(?i)\b(Surface|Microsoft)\b' },
-    @{ Name = "MacBook";         Icon = "fa-brands fa-apple";       Pattern = '(?i)\b(MacBook|Apple|iMac|Mac\s*Mini)\b' },
-    @{ Name = "Razer";           Icon = "fa-shield-halved";         Pattern = '(?i)\b(Razer|Blade)\b' },
-    @{ Name = "MSI";             Icon = "fa-dragon";                Pattern = '(?i)\b(MSI|Titan|Raider|Stealth|Vector|Katana|Pulse|Creator)\b' },
-    @{ Name = "Acer";            Icon = "fa-display";               Pattern = '(?i)\b(Acer|Predator|Helios|Nitro|Swift|Triton)\b' },
-    @{ Name = "PC Specialist";   Icon = "fa-gears";                 Pattern = '(?i)\b(PC\s*Specialist|Defiance|Recoil|Elimina)\b' },
-    @{ Name = "Samsung";         Icon = "fa-mobile-screen";         Pattern = '(?i)\b(Samsung|Galaxy\s*Book)\b' },
-    @{ Name = "Gigabyte";        Icon = "fa-server";                Pattern = '(?i)\b(Gigabyte|AORUS|Aero)\b' },
-    @{ Name = "Framework";       Icon = "fa-screwdriver-wrench";   Pattern = '(?i)\bFramework\b' }
-)
+    function Optimize-EbayImg([string]$url) {
+        if (-not $url) { return "/images/panda_logo.png" }
+        $u = $url.Trim().Replace('/thumbs/', '/')
+        if ($u -match '\$_57\.JPG') {
+            $u = $u.Replace('$_57.JPG', '$_12.JPG')
+        }
+        $u = $u -replace 's-l\d+\.(jpg|webp|png)', 's-l500.jpg'
+        $u = $u.Replace('.webp', '.jpg')
+        return $u
+    }
 
-function Detect-BrandName($title) {
+    $items = Read-Utf8Text (Join-Path $scriptDir "all_82_with_exact_scraped_prices.json") | ConvertFrom-Json
+    $storeListings = Read-Utf8Text (Join-Path $scriptDir "all_store_listings.json") | ConvertFrom-Json
+    $cdnMap = @{}
+    foreach ($sl in $storeListings) {
+        if ($sl.ItemId -and $sl.Img) { $cdnMap[[string]$sl.ItemId] = [string]$sl.Img }
+        elseif ($sl.ItemId -and $sl.ImageUrl) { $cdnMap[[string]$sl.ItemId] = [string]$sl.ImageUrl }
+    }
+
+    $totalCount = $items.Count
+    Write-Host "Building inventory.html & updating index.html showcase across $totalCount active listings..."
+
+    $brandDefinitions = @(
+        @{ Name = "Alienware";     Icon = "fa-gamepad";              Pattern = '(?i)\bAlienware\b' },
+        @{ Name = "Dell";          Icon = "fa-desktop";              Pattern = '(?i)\b(Dell|XPS|Precision|Latitude|Inspiron)\b' },
+        @{ Name = "Lenovo";        Icon = "fa-laptop";               Pattern = '(?i)\b(Lenovo|Legion|ThinkPad|LOQ|Yoga|IdeaPad)\b' },
+        @{ Name = "ASUS";          Icon = "fa-microchip";            Pattern = '(?i)\b(ASUS|ROG|Zephyrus|Strix|SCAR|TUF|ZenBook|Flow|ProArt)\b' },
+        @{ Name = "HP";            Icon = "fa-bolt";                 Pattern = '(?i)\b(HP|Omen|Victus|ZBook|EliteBook|Envy|Pavilion|Spectre)\b' },
+        @{ Name = "Sony";          Icon = "fa-camera";               Pattern = '(?i)\b(Sony|Alpha\s*A\d+|SEL\d+|ILCE)\b' },
+        @{ Name = "Microsoft";     Icon = "fa-tablet-screen-button"; Pattern = '(?i)\b(Surface|Microsoft)\b' },
+        @{ Name = "MacBook";       Icon = "fa-brands fa-apple";      Pattern = '(?i)\b(MacBook|Apple|iMac|Mac\s*Mini)\b' },
+        @{ Name = "Razer";         Icon = "fa-shield-halved";        Pattern = '(?i)\b(Razer|Blade)\b' },
+        @{ Name = "MSI";           Icon = "fa-dragon";               Pattern = '(?i)\b(MSI|Titan|Raider|Stealth|Vector|Katana|Pulse|Creator)\b' },
+        @{ Name = "Acer";          Icon = "fa-display";              Pattern = '(?i)\b(Acer|Predator|Helios|Nitro|Swift|Triton)\b' },
+        @{ Name = "PC Specialist"; Icon = "fa-gears";                Pattern = '(?i)\b(PC\s*Specialist|Defiance|Recoil|Elimina)\b' },
+        @{ Name = "Samsung";       Icon = "fa-mobile-screen";        Pattern = '(?i)\b(Samsung|Galaxy\s*Book)\b' },
+        @{ Name = "Gigabyte";      Icon = "fa-server";               Pattern = '(?i)\b(Gigabyte|AORUS|Aero)\b' },
+        @{ Name = "Framework";     Icon = "fa-screwdriver-wrench";   Pattern = '(?i)\bFramework\b' }
+    )
+
+    function Detect-BrandName([string]$title) {
+        foreach ($b in $brandDefinitions) {
+            if ($title -match $b.Pattern) { return $b.Name }
+        }
+        return "Other"
+    }
+
+    function Get-BrandIcon([string]$brandName) {
+        foreach ($b in $brandDefinitions) {
+            if ($b.Name -eq $brandName) { return $b.Icon }
+        }
+        return "fa-boxes-stacked"
+    }
+
+    $rawBrandCounts = @{}
+    foreach ($it in $items) {
+        $bName = Detect-BrandName ([string]$it.Title)
+        if (-not $rawBrandCounts.ContainsKey($bName)) { $rawBrandCounts[$bName] = 0 }
+        $rawBrandCounts[$bName]++
+    }
+
+    $qualifyingCategories = [System.Collections.Generic.List[string]]::new()
+    $otherCount = 0
     foreach ($b in $brandDefinitions) {
-        if ($title -match $b.Pattern) {
-            return $b.Name
+        $bName = $b.Name
+        if ($rawBrandCounts.ContainsKey($bName)) {
+            if ($rawBrandCounts[$bName] -ge 2) { $qualifyingCategories.Add($bName) }
+            else { $otherCount += $rawBrandCounts[$bName] }
         }
     }
-    return "Other"
-}
+    if ($rawBrandCounts.ContainsKey("Other")) { $otherCount += $rawBrandCounts["Other"] }
+    $sortedQualifying = @($qualifyingCategories | Sort-Object { $rawBrandCounts[$_] } -Descending)
 
-function Get-BrandIcon($brandName) {
-    foreach ($b in $brandDefinitions) {
-        if ($b.Name -eq $brandName) { return $b.Icon }
-    }
-    return "fa-boxes-stacked"
-}
-
-# 1. Analyze initial brand distributions
-$rawBrandCounts = @{}
-foreach ($it in $items) {
-    $bName = Detect-BrandName $it.Title
-    if (-not $rawBrandCounts.ContainsKey($bName)) { $rawBrandCounts[$bName] = 0 }
-    $rawBrandCounts[$bName]++
-}
-
-# 2. Determine qualifying categories (>= 2 listings), consolidate others (< 2) into 'Other'
-$qualifyingCategories = [System.Collections.Generic.List[string]]::new()
-$otherCount = 0
-
-foreach ($b in $brandDefinitions) {
-    $bName = $b.Name
-    if ($rawBrandCounts.ContainsKey($bName)) {
-        if ($rawBrandCounts[$bName] -ge 2) {
-            $qualifyingCategories.Add($bName)
-        } else {
-            $otherCount += $rawBrandCounts[$bName]
-        }
-    }
-}
-if ($rawBrandCounts.ContainsKey("Other")) {
-    $otherCount += $rawBrandCounts["Other"]
-}
-
-# Sort qualifying categories by count descending
-$sortedQualifying = $qualifyingCategories | Sort-Object { $rawBrandCounts[$_] } -Descending
-
-Write-Host "Qualifying Category Pills (Count >= 2):"
-foreach ($qc in $sortedQualifying) {
-    Write-Host " - $qc ($($rawBrandCounts[$qc]) items)"
-}
-if ($otherCount -gt 0) {
-    Write-Host " - Other ($otherCount items)"
-}
-
-# 3. Generate Category Pills HTML
-$categoryPillsHtml = @"
+    $categoryPillsHtml = @"
             <button class="category-pill-btn active" data-category="all">
               <i class="fa-solid fa-border-all"></i> All ($totalCount)
             </button>
 "@
-
-foreach ($qc in $sortedQualifying) {
-    $cIcon = Get-BrandIcon $qc
-    $cCount = $rawBrandCounts[$qc]
-    $categoryPillsHtml += @"
+    foreach ($qc in $sortedQualifying) {
+        $cIconCls = Format-FaIconClass (Get-BrandIcon $qc)
+        $cCount = $rawBrandCounts[$qc]
+        $categoryPillsHtml += @"
 
             <button class="category-pill-btn" data-category="$qc">
-              <i class="fa-solid $cIcon"></i> $qc ($cCount)
+              <i class="$cIconCls"></i> $qc ($cCount)
             </button>
 "@
-}
-
-if ($otherCount -gt 0) {
-    $categoryPillsHtml += @"
+    }
+    if ($otherCount -gt 0) {
+        $categoryPillsHtml += @"
 
             <button class="category-pill-btn" data-category="Other">
               <i class="fa-solid fa-boxes-stacked"></i> Other ($otherCount)
             </button>
 "@
-}
-
-# Automatically update/load official conditions directly from eBay store if online
-$condFile = "official_scraped_ebay_conditions.json"
-$officialConds = $null
-if (Test-Path $condFile) {
-    $officialConds = Get-Content -Path $condFile -Raw | ConvertFrom-Json
-}
-
-$countNew = 0
-$countOpened = 0
-$countUsed = 0
-$countParts = 0
-$countCoupons = 0
-
-# Count active coupons across items
-foreach ($it in $items) {
-    if ($it.PSObject.Properties['Coupon'] -and $it.Coupon -and $it.Coupon.ToString().Trim() -ne "") {
-        $countCoupons++
-    }
-}
-
-$cardsHtml = ""
-
-foreach ($it in $items) {
-    $itemId = $it.ItemId
-    $titleRaw = $it.Title
-    $title = [System.Net.WebUtility]::HtmlEncode($titleRaw)
-    
-    # Robust price formatting from numeric value
-    $numVal = 0.0
-    if ($it.PSObject.Properties['NumPrice'] -and $it.NumPrice -ne $null -and [double]$it.NumPrice -gt 0) {
-        $numVal = [double]$it.NumPrice
-    } else {
-        $cleanedStr = ($it.Price -replace '[^\d.]', '').Trim()
-        [double]::TryParse($cleanedStr, [ref]$numVal) | Out-Null
-    }
-    $numPrice = $numVal.ToString("F2", [System.Globalization.CultureInfo]::InvariantCulture)
-    $price = "&pound;" + $numVal.ToString("N2", [System.Globalization.CultureInfo]::GetCultureInfo("en-GB"))
-    $url = $it.Url
-    $img = $it.Img
-
-    # Determine assigned category for filtering
-    $detectedBrand = Detect-BrandName $titleRaw
-    $assignedCategory = if ($qualifyingCategories.Contains($detectedBrand)) { $detectedBrand } else { "Other" }
-
-    # Condition is determined directly from official eBay listing condition
-    $cond = if ($it.PSObject.Properties['Condition'] -and $it.Condition) {
-        $it.Condition
-    } elseif ($officialConds.PSObject.Properties[$itemId]) {
-        $officialConds.$itemId
-    } else {
-        "Used"
     }
 
-    if ($cond -eq "New") { $countNew++ }
-    elseif ($cond -eq "Opened - never used") { $countOpened++ }
-    elseif ($cond -eq "For parts or not working") { $countParts++ }
-    else { $countUsed++ }
-
-    # Extract CPU
-    $cpu = ""
-    if ($titleRaw -match '(Ultra\s*\d\s*[\d\w]+)') {
-        $cpu = $matches[1]
-    } elseif ($titleRaw -match '(Ryzen\s*(?:AI)?\s*\d\s*[\d\w]+)') {
-        $cpu = $matches[1]
-    } elseif ($titleRaw -match '(i\d\s*\d+[\d\w]*)') {
-        $cpu = $matches[1]
-    } elseif ($titleRaw -match '(Snapdragon\s*X\s*[\w\d]+)') {
-        $cpu = $matches[1]
-    } elseif ($titleRaw -match '(M\d\s*(?:Pro|Max)?)') {
-        $cpu = $matches[1]
+    $officialConds = $null
+    $condFile = Join-Path $scriptDir "official_scraped_ebay_conditions.json"
+    if (Test-Path -LiteralPath $condFile) {
+        $officialConds = Read-Utf8Text $condFile | ConvertFrom-Json
     }
 
-    # Extract GPU
-    $gpu = ""
-    if ($titleRaw -match '(RTX\s*(?:PRO\s*)?\d{4}(?:\s*Ti|\s*Ada|\s*Blackwell)?)') {
-        $gpu = $matches[1]
-    } elseif ($titleRaw -match '(RTX\s*A\d{4})') {
-        $gpu = $matches[1]
-    } elseif ($titleRaw -match '(Radeon\s*[\d\w]+)') {
-        $gpu = $matches[1]
+    $countNew = 0; $countOpened = 0; $countUsed = 0; $countParts = 0; $countCoupons = 0
+    foreach ($it in $items) {
+        if ($it.PSObject.Properties['Coupon'] -and $it.Coupon -and $it.Coupon.ToString().Trim() -ne "") { $countCoupons++ }
     }
 
-    # Extract RAM & Storage
-    $ramStr = ""
-    $storageStr = ""
-    if ($titleRaw -match '(\d+GB\s*RAM|\b(?:16|32|64|128)GB\b)') {
-        $ramStr = $matches[1] -replace '\s*RAM', ''
-    }
-    if ($titleRaw -match '(\d+(?:\.\d+)?TB|\b512GB\b|\b256GB\b)') {
-        $storageStr = $matches[1]
-    }
+    $cardsSb = [System.Text.StringBuilder]::new()
+    foreach ($it in $items) {
+        $itemId = [string]$it.ItemId
+        $titleRaw = [string]$it.Title
+        $title = [System.Net.WebUtility]::HtmlEncode($titleRaw)
 
-    # Build feature pills with Category badge first
-    $cardIcon = Get-BrandIcon $detectedBrand
-    $displayBadge = if ($detectedBrand -ne "Other") { $detectedBrand } else { "Specialty" }
+        $numVal = 0.0
+        if ($it.PSObject.Properties['NumPrice'] -and $null -ne $it.NumPrice -and [double]$it.NumPrice -gt 0) {
+            $numVal = [double]$it.NumPrice
+        } else {
+            $cleanedStr = ($it.Price -replace '[^\d.]', '').Trim()
+            [void][double]::TryParse($cleanedStr, [ref]$numVal)
+        }
+        $numPrice = $numVal.ToString("F2", [System.Globalization.CultureInfo]::InvariantCulture)
+        $price = "&pound;" + $numVal.ToString("N2", [System.Globalization.CultureInfo]::GetCultureInfo("en-GB"))
+        $url = [string]$it.Url
 
-    $pills = @()
-    $pills += "<span class=`"inv-card-pill category-pill`"><i class=`"fa-solid $cardIcon`"></i> $displayBadge</span>"
+        $rawImg = if ($cdnMap.ContainsKey($itemId) -and $cdnMap[$itemId]) { $cdnMap[$itemId] } else { [string]$it.Img }
+        $cdnImg = Optimize-EbayImg $rawImg
 
-    if ($cond -eq "New") {
-        $pills += '<span><i class="fa-solid fa-sparkles"></i> New</span>'
-    } elseif ($cond -eq "Opened - never used") {
-        $pills += '<span><i class="fa-solid fa-box-open"></i> Opened - never used</span>'
-    } elseif ($cond -eq "For parts or not working") {
-        $pills += '<span><i class="fa-solid fa-wrench"></i> For Parts</span>'
-    } else {
-        $pills += '<span><i class="fa-solid fa-rotate-left"></i> Used</span>'
-    }
+        $detectedBrand = Detect-BrandName $titleRaw
+        $assignedCategory = if ($qualifyingCategories.Contains($detectedBrand)) { $detectedBrand } else { "Other" }
 
-    if ($cpu) {
-        $pills += '<span><i class="fa-solid fa-microchip"></i> ' + $cpu + '</span>'
-    }
-    if ($gpu) {
-        $pills += '<span><i class="fa-solid fa-compact-disc"></i> ' + $gpu + '</span>'
-    }
-    if ($ramStr -and $storageStr) {
-        $pills += '<span><i class="fa-solid fa-memory"></i> ' + $ramStr + ' &bull; ' + $storageStr + '</span>'
-    } elseif ($ramStr) {
-        $pills += '<span><i class="fa-solid fa-memory"></i> ' + $ramStr + '</span>'
-    }
+        $cond = if ($it.PSObject.Properties['Condition'] -and $it.Condition) {
+            [string]$it.Condition
+        } elseif ($officialConds -and $officialConds.PSObject.Properties[$itemId]) {
+            [string]$officialConds.$itemId
+        } else {
+            "Used"
+        }
 
-    # Extract Views from eBay Seller Analytics
-    $viewsCount = if ($it.PSObject.Properties['Views'] -and $it.Views -ne $null) {
-        [int]$it.Views
-    } else {
-        0
-    }
-    
-    $pillsHtml = $pills -join "`n                "
+        if ($cond -eq "New") { $countNew++ }
+        elseif ($cond -eq "Opened - never used") { $countOpened++ }
+        elseif ($cond -eq "For parts or not working") { $countParts++ }
+        else { $countUsed++ }
 
-    # Direct high-speed eBay CDN Image URL with universal .jpg fallback
-    $cdnImg = if ($cdnMap.ContainsKey($itemId) -and $cdnMap[$itemId]) {
-        $cdnMap[$itemId]
-    } elseif ($img) {
-        $img
-    } else {
-        "images/ebay_item_$itemId.jpg"
-    }
+        $cpu = ""
+        if ($titleRaw -match '(Ultra\s*\d\s*[\d\w]+)') { $cpu = $matches[1] }
+        elseif ($titleRaw -match '(Ryzen\s*(?:AI)?\s*\d\s*[\d\w]+)') { $cpu = $matches[1] }
+        elseif ($titleRaw -match '(i\d\s*\d+[\d\w]*)') { $cpu = $matches[1] }
+        elseif ($titleRaw -match '(Snapdragon\s*X\s*[\w\d]+)') { $cpu = $matches[1] }
+        elseif ($titleRaw -match '(M\d\s*(?:Pro|Max)?)') { $cpu = $matches[1] }
 
-    if ($cdnImg -match '\.webp') {
-        $cdnImg = $cdnImg -replace '\.webp', '.jpg'
-    }
+        $gpu = ""
+        if ($titleRaw -match '(RTX\s*(?:PRO\s*)?\d{4}(?:\s*Ti|\s*Ada|\s*Blackwell)?)') { $gpu = $matches[1] }
+        elseif ($titleRaw -match '(RTX\s*A\d{4})') { $gpu = $matches[1] }
+        elseif ($titleRaw -match '(Radeon\s*[\d\w]+)') { $gpu = $matches[1] }
 
-    # Dynamic eBay Coupon Badge
-    $couponBadgeHtml = ""
-    $couponAttr = ""
-    if ($it.PSObject.Properties['Coupon'] -and $it.Coupon -and $it.Coupon.ToString().Trim() -ne "") {
-        $couponCode = [System.Net.WebUtility]::HtmlEncode($it.Coupon.ToString().Trim())
-        $couponAttr = "data-coupon=`"true`""
-        $couponBadgeHtml = @"
+        $ramStr = ""; $storageStr = ""
+        if ($titleRaw -match '(\d+GB\s*RAM|\b(?:16|32|64|128)GB\b)') { $ramStr = $matches[1] -replace '\s*RAM', '' }
+        if ($titleRaw -match '(\d+(?:\.\d+)?TB|\b512GB\b|\b256GB\b)') { $storageStr = $matches[1] }
+
+        $cardIconCls = Format-FaIconClass (Get-BrandIcon $detectedBrand)
+        $displayBadge = if ($detectedBrand -ne "Other") { $detectedBrand } else { "Specialty" }
+
+        $pills = @()
+        $pills += "<span class=`"inv-card-pill category-pill`"><i class=`"$cardIconCls`"></i> $displayBadge</span>"
+        if ($cond -eq "New") { $pills += '<span><i class="fa-solid fa-sparkles"></i> New</span>' }
+        elseif ($cond -eq "Opened - never used") { $pills += '<span><i class="fa-solid fa-box-open"></i> Opened - never used</span>' }
+        elseif ($cond -eq "For parts or not working") { $pills += '<span><i class="fa-solid fa-wrench"></i> For Parts</span>' }
+        else { $pills += '<span><i class="fa-solid fa-rotate-left"></i> Used</span>' }
+        if ($cpu) { $pills += '<span><i class="fa-solid fa-microchip"></i> ' + [System.Net.WebUtility]::HtmlEncode($cpu) + '</span>' }
+        if ($gpu) { $pills += '<span><i class="fa-solid fa-compact-disc"></i> ' + [System.Net.WebUtility]::HtmlEncode($gpu) + '</span>' }
+        if ($ramStr -and $storageStr) { $pills += '<span><i class="fa-solid fa-memory"></i> ' + $ramStr + ' &bull; ' + $storageStr + '</span>' }
+        elseif ($ramStr) { $pills += '<span><i class="fa-solid fa-memory"></i> ' + $ramStr + '</span>' }
+        $pillsHtml = $pills -join "`n                "
+
+        $viewsCount = if ($it.PSObject.Properties['Views'] -and $null -ne $it.Views) { [int]$it.Views } else { 0 }
+        $watchCount = if ($it.PSObject.Properties['Watchers'] -and $null -ne $it.Watchers) { [int]$it.Watchers } else { 0 }
+        $startTimeStr = if ($it.PSObject.Properties['StartTime'] -and $it.StartTime) { [string]$it.StartTime } else { "" }
+        $relistParent = if ($it.PSObject.Properties['RelistParentID'] -and $it.RelistParentID) { [string]$it.RelistParentID } else { "" }
+
+        $isJustListed = $false
+        if (-not $relistParent) {
+            if ($it.PSObject.Properties['IsJustListed'] -and $null -ne $it.IsJustListed) {
+                $isJustListed = [bool]$it.IsJustListed
+            } elseif ($startTimeStr) {
+                try {
+                    $stDate = [DateTime]::Parse($startTimeStr).ToUniversalTime()
+                    $hours = ([DateTime]::UtcNow - $stDate).TotalHours
+                    if ($hours -ge 0 -and $hours -le 24) { $isJustListed = $true }
+                } catch {}
+            }
+        }
+
+        $couponBadgeHtml = ""
+        $couponAttr = ""
+        if ($it.PSObject.Properties['Coupon'] -and $it.Coupon -and $it.Coupon.ToString().Trim() -ne "") {
+            $couponCode = [System.Net.WebUtility]::HtmlEncode($it.Coupon.ToString().Trim())
+            $couponAttr = 'data-coupon="true"'
+            $couponBadgeHtml = @"
                 <div class="inv-card-coupon-badge" title="eBay Promo Code: $couponCode">
                   <i class="fa-solid fa-ticket"></i>
                   <span>$couponCode</span>
                 </div>
 "@
-    }
-
-    # Check if genuinely a brand-new listing (must be created <= 24h ago AND NOT relisted from an older item)
-    $isJustListed = $false
-    $startTimeStr = if ($it.PSObject.Properties['StartTime'] -and $it.StartTime) { [string]$it.StartTime } else { "" }
-    $relistParent = if ($it.PSObject.Properties['RelistParentID'] -and $it.RelistParentID) { [string]$it.RelistParentID } else { "" }
-
-    if (-not $relistParent) {
-        if ($it.PSObject.Properties['IsJustListed'] -and $it.IsJustListed -ne $null) {
-            $isJustListed = [bool]$it.IsJustListed
-        } elseif ($startTimeStr) {
-            try {
-                $stDate = [DateTime]::Parse($startTimeStr).ToUniversalTime()
-                $hoursSinceListed = ([DateTime]::UtcNow - $stDate).TotalHours
-                if ($hoursSinceListed -ge 0 -and $hoursSinceListed -le 24) {
-                    $isJustListed = $true
-                }
-            } catch {}
         }
-    }
 
-    # 24h Views / Just Listed Badge
-    # Strictly verified: Only display "Just Listed" if listed within the last 24 hours. Never assume 0 views means "Just Listed".
-    $viewsBadgeHtml = if ($isJustListed) {
-        @"
+        $viewsBadgeHtml = if ($isJustListed) {
+            @"
                 <div class="inv-card-views-prominent-badge new-listing-views-badge" title="Listed on eBay within the last 24 hours">
                   <i class="fa-solid fa-bolt"></i>
                   <span class="views-count">Just Listed</span>
                 </div>
 "@
-    } elseif ($viewsCount -gt 0) {
-        @"
-                <div class="inv-card-views-prominent-badge" title="$viewsCount views in the last 24 hours on eBay">
+        } elseif ($viewsCount -gt 0) {
+            @"
+                <div class="inv-card-views-prominent-badge" title="$viewsCount views in the last 30 days on eBay">
                   <i class="fa-solid fa-eye"></i>
-                  <span class="views-count">$($viewsCount.ToString("N0")) views (24h)</span>
+                  <span class="views-count">$($viewsCount.ToString("N0")) views (30d)</span>
                 </div>
 "@
-    } else {
-        ""
-    }
+        } else {
+            ""
+        }
 
-    # Watchers Badge (Top right overlay on photo)
-    $watchCount = if ($it.PSObject.Properties['Watchers'] -and $it.Watchers -ne $null) {
-        [int]$it.Watchers
-    } else {
-        0
-    }
-
-    $watchOverlayHtml = if ($watchCount -gt 0) {
-        @"
+        $watchOverlayHtml = if ($watchCount -gt 0) {
+            @"
               <div class="inv-card-photo-watcher-badge" title="$watchCount buyers watching on eBay">
                 <i class="fa-solid fa-heart"></i>
                 <span class="watcher-count" data-item-id="$itemId">$watchCount watching</span>
               </div>
 "@
-    } else {
-        @"
+        } else {
+            @"
               <div class="inv-card-photo-watcher-badge" title="Active listing on eBay">
                 <i class="fa-regular fa-heart" style="color: #94a3b8;"></i>
                 <span class="watcher-count" data-item-id="$itemId">Active</span>
               </div>
 "@
-    }
+        }
 
-    $cardsHtml += @"
+        $onErrAttr = 'if(!this.dataset.triedFull && this.src.indexOf(''$_12.JPG'')!==-1){this.dataset.triedFull=''1'';this.src=this.src.replace(''$_12.JPG'',''$_57.JPG'');}else if(!this.dataset.triedLogo){this.dataset.triedLogo=''1'';this.src=''/images/panda_logo.png'';}'
+
+        [void]$cardsSb.AppendLine(@"
           <!-- Item $itemId -->
           <div class="inventory-card" data-item-id="$itemId" data-brand="$detectedBrand" data-category="$assignedCategory" data-price="$numPrice" data-condition="$cond" data-watchers="$watchCount" data-views="$viewsCount" data-start-time="$startTimeStr" data-just-listed="$($isJustListed.ToString().ToLower())" $couponAttr>
             <div class="inv-card-img-wrap">
-              <img src="$cdnImg" alt="$title" loading="lazy" referrerpolicy="no-referrer" onerror="if(!this.dataset.triedJpg && this.src.indexOf('.webp')!==-1){this.dataset.triedJpg='1';this.src=this.src.replace('.webp','.jpg');}else if(!this.dataset.triedBackup){this.dataset.triedBackup='1';this.src='/images/ebay_item_$itemId.jpg';}">
+              <img src="$cdnImg" alt="$title" loading="lazy" referrerpolicy="no-referrer" onerror="$onErrAttr">
 $watchOverlayHtml
             </div>
             <div class="inv-card-body">
@@ -356,55 +285,34 @@ $viewsBadgeHtml
               </a>
             </div>
           </div>
-"@
-}
+"@)
+    }
 
-# 4. Generate Condition Pills (Never show any pill with 0 count)
-$conditionPillsList = @()
-$conditionPillsList += @"
+    $conditionPillsList = @()
+    $conditionPillsList += @"
             <button class="condition-pill-btn active" data-condition="all">
               <i class="fa-solid fa-border-all"></i> All Conditions ($totalCount)
             </button>
 "@
+    if ($countNew -gt 0) {
+        $conditionPillsList += "            <button class=`"condition-pill-btn`" data-condition=`"New`"><i class=`"fa-solid fa-sparkles`"></i> New ($countNew)</button>"
+    }
+    if ($countOpened -gt 0) {
+        $conditionPillsList += "            <button class=`"condition-pill-btn`" data-condition=`"Opened - never used`"><i class=`"fa-solid fa-box-open`"></i> Opened - never used ($countOpened)</button>"
+    }
+    if ($countUsed -gt 0) {
+        $conditionPillsList += "            <button class=`"condition-pill-btn`" data-condition=`"Used`"><i class=`"fa-solid fa-rotate-left`"></i> Used ($countUsed)</button>"
+    }
+    if ($countParts -gt 0) {
+        $conditionPillsList += "            <button class=`"condition-pill-btn`" data-condition=`"For parts or not working`"><i class=`"fa-solid fa-wrench`"></i> For Parts ($countParts)</button>"
+    }
+    if ($countCoupons -gt 0) {
+        $conditionPillsList += "            <button class=`"condition-pill-btn coupon-pill-btn`" data-condition=`"coupon`" id=`"couponFilterPill`"><i class=`"fa-solid fa-tag`"></i> eBay Coupons ($countCoupons)</button>"
+    }
+    $conditionPillsHtml = $conditionPillsList -join "`n"
+    $cardsHtml = $cardsSb.ToString()
 
-if ($countNew -gt 0) {
-    $conditionPillsList += @"
-            <button class="condition-pill-btn" data-condition="New">
-              <i class="fa-solid fa-sparkles"></i> New ($countNew)
-            </button>
-"@
-}
-if ($countOpened -gt 0) {
-    $conditionPillsList += @"
-            <button class="condition-pill-btn" data-condition="Opened - never used">
-              <i class="fa-solid fa-box-open"></i> Opened - never used ($countOpened)
-            </button>
-"@
-}
-if ($countUsed -gt 0) {
-    $conditionPillsList += @"
-            <button class="condition-pill-btn" data-condition="Used">
-              <i class="fa-solid fa-rotate-left"></i> Used ($countUsed)
-            </button>
-"@
-}
-if ($countParts -gt 0) {
-    $conditionPillsList += @"
-            <button class="condition-pill-btn" data-condition="For parts or not working">
-              <i class="fa-solid fa-wrench"></i> For Parts ($countParts)
-            </button>
-"@
-}
-if ($countCoupons -gt 0) {
-    $conditionPillsList += @"
-            <button class="condition-pill-btn coupon-pill-btn" data-condition="coupon" id="couponFilterPill">
-              <i class="fa-solid fa-tag"></i> eBay Coupons ($countCoupons)
-            </button>
-"@
-}
-$conditionPillsHtml = $conditionPillsList -join "`n"
-
-$fullHtml = @"
+    $fullHtml = @"
 <!DOCTYPE html>
 <html lang="en" data-theme="light">
 <head>
@@ -428,8 +336,6 @@ $fullHtml = @"
   <script>
     window.dataLayer = window.dataLayer || [];
     function gtag(){dataLayer.push(arguments);}
-
-    // Initialize Google Consent Mode default
     var savedConsent = localStorage.getItem('pandota_cookie_consent');
     gtag('consent', 'default', {
       'analytics_storage': savedConsent === 'granted' ? 'granted' : 'denied',
@@ -437,7 +343,6 @@ $fullHtml = @"
       'ad_user_data': 'denied',
       'ad_personalization': 'denied'
     });
-
     gtag('js', new Date());
     gtag('config', 'G-SJXRYQ5DQT');
   </script>
@@ -490,189 +395,21 @@ $fullHtml = @"
   }
   </script>
 
-  <!-- Immediate Theme Engine -->
+  <!-- Immediate Theme Init (default: light) -->
   <script>
     (function() {
-      window.applyPandotaTheme = function(theme) {
-        if (theme === 'dark') {
-          document.documentElement.removeAttribute('data-theme');
-          document.documentElement.setAttribute('data-theme', 'dark');
-        } else {
-          document.documentElement.setAttribute('data-theme', 'light');
-        }
-        try { localStorage.setItem('pandota_theme', theme); } catch(e) {}
-        
-        var toggleBtns = document.querySelectorAll('#themeToggleBtn');
-        toggleBtns.forEach(function(btn) {
-          var icon = btn.querySelector('i');
-          if (icon) {
-            icon.className = theme === 'dark' ? 'fa-solid fa-sun' : 'fa-solid fa-moon';
-          }
-        });
-      };
-
-      window.togglePandotaTheme = function() {
-        var current = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
-        var next = current === 'dark' ? 'light' : 'dark';
-        window.applyPandotaTheme(next);
-      };
-
-      window.togglePandotaMobileMenu = function() {
-        var navLinks = document.getElementById('navLinks');
-        var btn = document.getElementById('mobileToggle');
-        if (!navLinks) return;
-        var isOpen = navLinks.classList.toggle('active');
-        if (btn) {
-          var icon = btn.querySelector('i');
-          if (icon) {
-            icon.className = isOpen ? 'fa-solid fa-xmark' : 'fa-solid fa-bars';
-          }
-        }
-      };
-
-      window.handleEmailSpecsClick = function(e) {
-        var email = 'purchasing@pandota.co.uk';
-        var mailtoUrl = 'mailto:' + email + '?subject=Laptop%20Sale%20%2F%20Supplier%20Inquiry%20-%20Pandota';
-        
-        // 1. Copy to clipboard
-        try {
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(email);
-          } else {
-            var temp = document.createElement('input');
-            temp.value = email;
-            document.body.appendChild(temp);
-            temp.select();
-            document.execCommand('copy');
-            document.body.removeChild(temp);
-          }
-        } catch(err) {}
-
-        // 2. Button visual feedback
-        var btn = document.getElementById('emailSpecsBtn');
-        var btnText = document.getElementById('emailSpecsBtnText');
-        if (btnText) {
-          var original = btnText.innerHTML;
-          btnText.innerHTML = 'Email Copied (' + email + ')';
-          if (btn) btn.style.background = '#10b981';
-          setTimeout(function() {
-            if (btnText) btnText.innerHTML = original;
-            if (btn) btn.style.background = '';
-          }, 3500);
-        }
-
-        // 3. Show Toast Notification
-        var toast = document.getElementById('emailToast');
-        if (!toast) {
-          toast = document.createElement('div');
-          toast.id = 'emailToast';
-          toast.className = 'email-copy-toast';
-          document.body.appendChild(toast);
-        }
-        toast.innerHTML = '<i class="fa-solid fa-circle-check"></i> <span>Copied <strong>' + email + '</strong> to clipboard (Opening email...)</span>';
-        toast.classList.add('show');
-        setTimeout(function() {
-          toast.classList.remove('show');
-        }, 4000);
-
-        // 4. Trigger mailto
-        setTimeout(function() {
-          window.location.href = mailtoUrl;
-        }, 250);
-      };
-
-      // 5. Cookie Consent Engine
-      window.showCookieBanner = function() {
-        var banner = document.getElementById('cookieConsentBanner');
-        if (banner) {
-          banner.style.display = 'flex';
-          setTimeout(function() {
-            banner.classList.add('show');
-          }, 20);
-        }
-      };
-
-      window.hideCookieBanner = function() {
-        var banner = document.getElementById('cookieConsentBanner');
-        if (banner) {
-          banner.classList.remove('show');
-          setTimeout(function() {
-            banner.style.display = 'none';
-          }, 300);
-        }
-      };
-
-      window.acceptAllCookies = function() {
-        try {
-          localStorage.setItem('pandota_cookie_consent', 'granted');
-          if (typeof gtag === 'function') {
-            gtag('consent', 'update', {
-              'analytics_storage': 'granted'
-            });
-          }
-        } catch(e) {}
-        window.hideCookieBanner();
-      };
-
-      window.declineNonEssentialCookies = function() {
-        try {
-          localStorage.setItem('pandota_cookie_consent', 'denied');
-          if (typeof gtag === 'function') {
-            gtag('consent', 'update', {
-              'analytics_storage': 'denied'
-            });
-          }
-        } catch(e) {}
-        window.hideCookieBanner();
-      };
-
-      window.resetCookiePreferences = function() {
-        try {
-          localStorage.removeItem('pandota_cookie_consent');
-        } catch(e) {}
-        window.showCookieBanner();
-      };
-
-      window.initCookieConsent = function() {
-        try {
-          var consent = localStorage.getItem('pandota_cookie_consent');
-          var banner = document.getElementById('cookieConsentBanner');
-          if (!consent) {
-            if (banner) {
-              banner.style.display = 'flex';
-              setTimeout(function() {
-                banner.classList.add('show');
-              }, 400);
-            }
-          } else {
-            if (banner) {
-              banner.classList.remove('show');
-              banner.style.display = 'none';
-            }
-            if (consent === 'granted' && typeof gtag === 'function') {
-              gtag('consent', 'update', {
-                'analytics_storage': 'granted'
-              });
-            }
-          }
-        } catch(e) {}
-      };
-
       var saved = 'light';
       try { saved = localStorage.getItem('pandota_theme') || 'light'; } catch(e) {}
-      window.applyPandotaTheme(saved);
-
-      if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', window.initCookieConsent);
-      } else {
-        window.initCookieConsent();
-      }
+      document.documentElement.setAttribute('data-theme', saved === 'dark' ? 'dark' : 'light');
     })();
   </script>
 
   <!-- FontAwesome Icons & Google Fonts -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-  
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+
   <!-- Stylesheets -->
   <link rel="stylesheet" href="/style.css">
 </head>
@@ -708,7 +445,6 @@ $fullHtml = @"
   </header>
 
   <main>
-    <!-- Inventory Page Hero Header -->
     <section class="inventory-hero">
       <div class="container">
         <div class="section-title-area" style="margin-bottom: 24px;">
@@ -722,26 +458,21 @@ $fullHtml = @"
           </p>
         </div>
 
-        <!-- Filter Controls Bar with Dynamic Category & Condition Pills -->
         <div class="inventory-controls-bar" style="flex-direction: column; align-items: stretch; gap: 14px;">
-          
-          <!-- Dynamic Category Filter Pills Bar (Threshold >= 2 items) -->
           <div class="category-filter-row" id="categoryFilterRow">
             <div class="filter-group-label"><i class="fa-solid fa-layer-group"></i> Category:</div>
 $categoryPillsHtml
           </div>
 
-          <!-- Dynamic Condition Filter Pills Bar (Never shows 0 count pills) -->
           <div class="condition-filter-row" id="conditionFilterRow">
             <div class="filter-group-label"><i class="fa-solid fa-filter"></i> Condition:</div>
 $conditionPillsHtml
           </div>
 
-          <!-- Search & Sort Row -->
           <div style="display: flex; gap: 16px; flex-wrap: wrap; width: 100%; align-items: center;">
             <div class="search-filter-input-wrap" style="flex: 1; min-width: 280px;">
               <i class="fa-solid fa-magnifying-glass search-icon"></i>
-              <input type="text" id="inventorySearchInput" placeholder="e.g. Legion Go 2, RTX 5080, Alienware, Omen..." class="inventory-search-input">
+              <input type="text" id="inventorySearchInput" placeholder="e.g. Legion Pro 7i, RTX 5080, Alienware, Omen..." class="inventory-search-input">
             </div>
 
             <div class="sort-select-wrap">
@@ -750,7 +481,7 @@ $conditionPillsHtml
                 <option value="price-desc" selected>Price: High to Low</option>
                 <option value="price-asc">Price: Low to High</option>
                 <option value="watchers-desc">Most Watchers</option>
-                <option value="views-desc">Most Viewed</option>
+                <option value="views-desc">Most Viewed (30d)</option>
                 <option value="watchers-asc">Fewest Watchers</option>
               </select>
             </div>
@@ -759,10 +490,8 @@ $conditionPillsHtml
       </div>
     </section>
 
-    <!-- Full Inventory Grid Section with ALL Real eBay Store Items -->
     <section class="inventory-grid-section">
       <div class="container">
-        <!-- Filtered Results Subtext Line just above the first product photo -->
         <div class="filtered-results-count" id="filteredResultsCount" style="margin-bottom: 24px;">
           Showing <span id="visibleCount" style="font-weight: 700; color: var(--text-main);">$totalCount</span> of $totalCount items in stock
         </div>
@@ -774,13 +503,12 @@ $cardsHtml
     </section>
   </main>
 
-  <!-- Footer -->
   <footer class="footer">
     <div class="container">
       <div class="footer-top-grid">
         <div class="footer-brand-col">
-          <a href="index.html" class="logo-brand">
-            <img src="images/panda_logo.png" alt="Pandota Logo" class="brand-panda-img">
+          <a href="/" class="logo-brand">
+            <img src="/images/panda_logo.png" alt="Pandota Logo" class="brand-panda-img">
             <span>PANDOTA</span>
           </a>
           <p class="footer-tagline">
@@ -818,7 +546,6 @@ $cardsHtml
     </div>
   </footer>
 
-  <!-- Cookie Consent Banner Component -->
   <div class="cookie-consent-banner" id="cookieConsentBanner" role="dialog" aria-live="polite" aria-label="Cookie consent banner">
     <div class="cookie-banner-header">
       <i class="fa-solid fa-cookie-bite"></i>
@@ -833,336 +560,102 @@ $cardsHtml
     </div>
   </div>
 
-  <script src="/script.js?v=3.6"></script>
-
-  <!-- Instant Filtering, Real-Time Dynamic Filter Sync & Sorting Logic -->
-  <script>
-  (function() {
-    var BRAND_RULES = [
-      { name: 'Alienware', icon: 'fa-gamepad', pattern: /\bAlienware\b/i },
-      { name: 'Dell', icon: 'fa-desktop', pattern: /\b(Dell|XPS|Precision|Latitude|Inspiron)\b/i },
-      { name: 'Lenovo', icon: 'fa-laptop', pattern: /\b(Lenovo|Legion|ThinkPad|LOQ|Yoga|IdeaPad)\b/i },
-      { name: 'ASUS', icon: 'fa-microchip', pattern: /\b(ASUS|ROG|Zephyrus|Strix|SCAR|TUF|ZenBook|Flow|ProArt)\b/i },
-      { name: 'HP', icon: 'fa-bolt', pattern: /\b(HP|Omen|Victus|ZBook|EliteBook|Envy|Pavilion|Spectre)\b/i },
-      { name: 'Sony', icon: 'fa-camera', pattern: /\b(Sony|Alpha\s*A\d+|SEL\d+|ILCE)\b/i },
-      { name: 'Microsoft', icon: 'fa-tablet-screen-button', pattern: /\b(Surface|Microsoft)\b/i },
-      { name: 'MacBook', icon: 'fa-brands fa-apple', pattern: /\b(MacBook|Apple|iMac|Mac\s*Mini)\b/i },
-      { name: 'Razer', icon: 'fa-shield-halved', pattern: /\b(Razer|Blade)\b/i },
-      { name: 'MSI', icon: 'fa-dragon', pattern: /\b(MSI|Titan|Raider|Stealth|Vector|Katana|Pulse|Creator)\b/i },
-      { name: 'Acer', icon: 'fa-display', pattern: /\b(Acer|Predator|Helios|Nitro|Swift|Triton)\b/i },
-      { name: 'PC Specialist', icon: 'fa-gears', pattern: /\b(PC\s*Specialist|Defiance|Recoil|Elimina)\b/i },
-      { name: 'Samsung', icon: 'fa-mobile-screen', pattern: /\b(Samsung|Galaxy\s*Book)\b/i },
-      { name: 'Gigabyte', icon: 'fa-server', pattern: /\b(Gigabyte|AORUS|Aero)\b/i },
-      { name: 'Framework', icon: 'fa-screwdriver-wrench', pattern: /\bFramework\b/i }
-    ];
-
-    function detectCardBrand(title) {
-      for (var i = 0; i < BRAND_RULES.length; i++) {
-        if (BRAND_RULES[i].pattern.test(title)) return BRAND_RULES[i];
-      }
-      return { name: 'Other', icon: 'fa-boxes-stacked' };
-    }
-
-    function initInventoryControls() {
-      var grid = document.getElementById('inventoryGrid');
-      var searchInput = document.getElementById('inventorySearchInput');
-      var sortSelect = document.getElementById('inventorySortSelect');
-      var categoryRow = document.getElementById('categoryFilterRow');
-      var conditionRow = document.getElementById('conditionFilterRow');
-      if (!grid) return;
-
-      var activeCategory = 'all';
-      var activeCondition = 'all';
-
-      // Dynamically rebuild category & condition pills from live cards in real time
-      function refreshLiveFilterPills() {
-        var cards = Array.from(grid.querySelectorAll('.inventory-card'));
-        if (!cards.length) return;
-
-        var brandCounts = {};
-        var condCounts = { 'New': 0, 'Opened - never used': 0, 'Used': 0, 'For parts or not working': 0, 'coupon': 0 };
-
-        cards.forEach(function(card) {
-          var title = (card.querySelector('.inv-card-title')?.textContent || '').trim();
-          var detected = detectCardBrand(title);
-          var bName = detected.name;
-          brandCounts[bName] = (brandCounts[bName] || 0) + 1;
-
-          var cond = (card.getAttribute('data-condition') || '').trim();
-          if (condCounts.hasOwnProperty(cond)) condCounts[cond]++;
-          if (card.getAttribute('data-coupon') === 'true') condCounts['coupon']++;
-        });
-
-        // Determine qualifying categories (>= 2 listings), consolidate others (< 2) into 'Other'
-        var qualifying = [];
-        var otherCount = 0;
-
-        BRAND_RULES.forEach(function(rule) {
-          var count = brandCounts[rule.name] || 0;
-          if (count >= 2) {
-            qualifying.push({ name: rule.name, icon: rule.icon, count: count });
-          } else if (count > 0) {
-            otherCount += count;
-          }
-        });
-        if (brandCounts['Other']) otherCount += brandCounts['Other'];
-
-        // Sort qualifying categories by count descending
-        qualifying.sort(function(a, b) { return b.count - a.count; });
-
-        // Update card data-category in real time based on active qualifying categories
-        cards.forEach(function(card) {
-          var title = (card.querySelector('.inv-card-title')?.textContent || '').trim();
-          var detected = detectCardBrand(title);
-          var isQual = qualifying.some(function(q) { return q.name.toLowerCase() === detected.name.toLowerCase(); });
-          card.setAttribute('data-category', isQual ? detected.name : 'Other');
-        });
-
-        // Render Category Pills HTML
-        if (categoryRow) {
-          var catHtml = '<div class="filter-group-label"><i class="fa-solid fa-layer-group"></i> Category:</div>';
-          catHtml += '<button class="category-pill-btn' + (activeCategory === 'all' ? ' active' : '') + '" data-category="all"><i class="fa-solid fa-border-all"></i> All (' + cards.length + ')</button>';
-          
-          qualifying.forEach(function(q) {
-            var isActive = (activeCategory.toLowerCase() === q.name.toLowerCase());
-            catHtml += '<button class="category-pill-btn' + (isActive ? ' active' : '') + '" data-category="' + q.name + '"><i class="fa-solid ' + q.icon + '"></i> ' + q.name + ' (' + q.count + ')</button>';
-          });
-
-          if (otherCount > 0) {
-            var isOtherActive = (activeCategory.toLowerCase() === 'other');
-            catHtml += '<button class="category-pill-btn' + (isOtherActive ? ' active' : '') + '" data-category="Other"><i class="fa-solid fa-boxes-stacked"></i> Other (' + otherCount + ')</button>';
-          }
-
-          categoryRow.innerHTML = catHtml;
-          bindCategoryListeners();
-        }
-
-        // Render Condition Pills HTML (Never render 0 count pills)
-        if (conditionRow) {
-          var condHtml = '<div class="filter-group-label"><i class="fa-solid fa-filter"></i> Condition:</div>';
-          condHtml += '<button class="condition-pill-btn' + (activeCondition === 'all' ? ' active' : '') + '" data-condition="all"><i class="fa-solid fa-border-all"></i> All Conditions (' + cards.length + ')</button>';
-          
-          if (condCounts['New'] > 0) {
-            condHtml += '<button class="condition-pill-btn' + (activeCondition === 'New' ? ' active' : '') + '" data-condition="New"><i class="fa-solid fa-sparkles"></i> New (' + condCounts['New'] + ')</button>';
-          }
-          if (condCounts['Opened - never used'] > 0) {
-            condHtml += '<button class="condition-pill-btn' + (activeCondition === 'Opened - never used' ? ' active' : '') + '" data-condition="Opened - never used"><i class="fa-solid fa-box-open"></i> Opened - never used (' + condCounts['Opened - never used'] + ')</button>';
-          }
-          if (condCounts['Used'] > 0) {
-            condHtml += '<button class="condition-pill-btn' + (activeCondition === 'Used' ? ' active' : '') + '" data-condition="Used"><i class="fa-solid fa-rotate-left"></i> Used (' + condCounts['Used'] + ')</button>';
-          }
-          if (condCounts['For parts or not working'] > 0) {
-            condHtml += '<button class="condition-pill-btn' + (activeCondition === 'For parts or not working' ? ' active' : '') + '" data-condition="For parts or not working"><i class="fa-solid fa-wrench"></i> For Parts (' + condCounts['For parts or not working'] + ')</button>';
-          }
-          if (condCounts['coupon'] > 0) {
-            condHtml += '<button class="condition-pill-btn coupon-pill-btn' + (activeCondition === 'coupon' ? ' active' : '') + '" data-condition="coupon"><i class="fa-solid fa-tag"></i> eBay Coupons (' + condCounts['coupon'] + ')</button>';
-          }
-
-          conditionRow.innerHTML = condHtml;
-          bindConditionListeners();
-        }
-      }
-
-      function bindCategoryListeners() {
-        if (!categoryRow) return;
-        categoryRow.querySelectorAll('.category-pill-btn').forEach(function(btn) {
-          btn.onclick = function(e) {
-            if (e) e.preventDefault();
-            categoryRow.querySelectorAll('.category-pill-btn').forEach(function(b) { b.classList.remove('active'); });
-            btn.classList.add('active');
-            activeCategory = btn.getAttribute('data-category') || 'all';
-            filterGrid();
-          };
-        });
-      }
-
-      function bindConditionListeners() {
-        if (!conditionRow) return;
-        conditionRow.querySelectorAll('.condition-pill-btn').forEach(function(btn) {
-          btn.onclick = function(e) {
-            if (e) e.preventDefault();
-            conditionRow.querySelectorAll('.condition-pill-btn').forEach(function(b) { b.classList.remove('active'); });
-            btn.classList.add('active');
-            activeCondition = btn.getAttribute('data-condition') || 'all';
-            filterGrid();
-          };
-        });
-      }
-
-      function getCardPrice(card) {
-        var attr = card.getAttribute('data-price');
-        if (attr && !isNaN(parseFloat(attr)) && parseFloat(attr) > 0) return parseFloat(attr);
-        var priceEl = card.querySelector('.inv-card-price');
-        if (priceEl) {
-          var p = parseFloat(priceEl.textContent.replace(/[^\d.]/g, ''));
-          if (!isNaN(p)) return p;
-        }
-        return 0;
-      }
-
-      function getCardWatchers(card) {
-        var attr = card.getAttribute('data-watchers');
-        if (attr && !isNaN(parseInt(attr, 10))) return parseInt(attr, 10);
-        return 0;
-      }
-
-      function getCardViews(card) {
-        var attr = card.getAttribute('data-views');
-        if (attr && !isNaN(parseInt(attr, 10))) return parseInt(attr, 10);
-        return 0;
-      }
-
-      function sortGrid(mode) {
-        var cards = Array.from(grid.querySelectorAll('.inventory-card'));
-        cards.sort(function(a, b) {
-          if (mode === 'watchers-desc') {
-            var wDiff = getCardWatchers(b) - getCardWatchers(a);
-            return wDiff !== 0 ? wDiff : getCardPrice(b) - getCardPrice(a);
-          }
-          if (mode === 'watchers-asc') {
-            var wDiff = getCardWatchers(a) - getCardWatchers(b);
-            return wDiff !== 0 ? wDiff : getCardPrice(a) - getCardPrice(b);
-          }
-          if (mode === 'views-desc') {
-            var vDiff = getCardViews(b) - getCardViews(a);
-            return vDiff !== 0 ? vDiff : getCardPrice(b) - getCardPrice(a);
-          }
-          var pA = getCardPrice(a);
-          var pB = getCardPrice(b);
-          return mode === 'price-asc' ? (pA - pB) : (pB - pA);
-        });
-
-        cards.forEach(function(card) {
-          grid.appendChild(card);
-        });
-      }
-
-      function filterGrid() {
-        var query = searchInput ? searchInput.value.toLowerCase().trim() : '';
-        var queryWords = query ? query.split(/\s+/).filter(function(w) { return w.length > 0; }) : [];
-        var cards = grid.querySelectorAll('.inventory-card');
-        var visible = 0;
-        var total = cards.length;
-
-        cards.forEach(function(card) {
-          var title = (card.querySelector('.inv-card-title')?.textContent || '').toLowerCase();
-          var features = (card.querySelector('.inv-card-features')?.textContent || '').toLowerCase();
-          var cond = (card.getAttribute('data-condition') || '').trim();
-          var cat = (card.getAttribute('data-category') || '').trim();
-          var combinedText = (title + ' ' + features + ' ' + cond + ' ' + cat).toLowerCase();
-
-          var matchesSearch = queryWords.length === 0 || queryWords.every(function(word) {
-            return combinedText.indexOf(word) !== -1;
-          });
-          var matchesCategory = (activeCategory === 'all') || (cat.toLowerCase() === activeCategory.toLowerCase());
-          var matchesCond = true;
-
-          if (activeCondition !== 'all') {
-            if (activeCondition === 'coupon') {
-              matchesCond = (card.getAttribute('data-coupon') === 'true');
-            } else if (activeCondition === 'New') {
-              matchesCond = (cond === 'New');
-            } else if (activeCondition === 'Opened - never used') {
-              matchesCond = (cond === 'Opened - never used');
-            } else if (activeCondition === 'Used') {
-              matchesCond = (cond === 'Used');
-            } else if (activeCondition === 'For parts or not working') {
-              matchesCond = (cond === 'For parts or not working');
-            } else {
-              matchesCond = cond.toLowerCase() === activeCondition.toLowerCase();
-            }
-          }
-
-          if (matchesSearch && matchesCond && matchesCategory) {
-            card.style.setProperty('display', 'flex', 'important');
-            card.style.setProperty('opacity', '1', 'important');
-            visible++;
-          } else {
-            card.style.setProperty('display', 'none', 'important');
-          }
-        });
-
-        var visibleSpan = document.getElementById('visibleCount');
-        if (visibleSpan) visibleSpan.textContent = visible;
-
-        var subtext = document.getElementById('filteredResultsCount');
-        if (subtext) {
-          var activeFilters = [];
-          if (activeCategory !== 'all') activeFilters.push('Category: ' + activeCategory);
-          if (activeCondition !== 'all') activeFilters.push('Condition: ' + activeCondition);
-          if (query) activeFilters.push('Search: "' + query + '"');
-
-          if (activeFilters.length > 0) {
-            subtext.innerHTML = '<i class="fa-solid fa-filter"></i> Showing <strong>' + visible + '</strong> of <strong>' + total + '</strong> active listings (' + activeFilters.join(' &bull; ') + ')';
-          } else {
-            subtext.innerHTML = 'Showing <span id="visibleCount" style="font-weight: 700; color: var(--text-main);">' + total + '</span> of ' + total + ' items in stock';
-          }
-        }
-      }
-
-      refreshLiveFilterPills();
-
-      if (searchInput) {
-        searchInput.oninput = filterGrid;
-        var params = new URLSearchParams(window.location.search);
-        var q = params.get('q');
-        if (q) {
-          searchInput.value = q;
-        }
-      }
-
-      if (sortSelect) {
-        sortSelect.onchange = function() {
-          sortGrid(sortSelect.value);
-        };
-        sortGrid(sortSelect.value || 'price-desc');
-      }
-
-      // Standalone Theme Toggle Helper
-      if (typeof window.applyPandotaTheme === 'function') {
-        var currentSaved = 'dark';
-        try { currentSaved = localStorage.getItem('pandota_theme') || 'dark'; } catch(e) {}
-        window.applyPandotaTheme(currentSaved);
-      }
-
-      filterGrid();
-    }
-
-    if (document.readyState === 'loading') {
-      document.addEventListener('DOMContentLoaded', initInventoryControls);
-    } else {
-      initInventoryControls();
-    }
-  })();
-  </script>
+  <script src="/script.js?v=4.0"></script>
 </body>
 </html>
 "@
 
-[System.IO.File]::WriteAllText("$pwd\inventory.html", $fullHtml, [System.Text.Encoding]::UTF8)
+    [System.IO.File]::WriteAllText((Join-Path $scriptDir "inventory.html"), $fullHtml, $utf8NoBom)
 
-# Update count references in index.html safely
-if (Test-Path "index.html") {
-    $indexHtml = Get-Content "index.html" -Raw -Encoding utf8
-    $indexHtml = $indexHtml -replace 'View All \(\d+\)', "View All ($totalCount)"
-    $indexHtml = $indexHtml -replace '\b\d+\+\s*Laptops\b', "$totalCount+ Laptops"
-    [System.IO.File]::WriteAllText("$pwd\index.html", $indexHtml, [System.Text.Encoding]::UTF8)
-}
+    # Refresh index.html: count, initial Hero card, and live 5-item sofa collage
+    $indexPath = Join-Path $scriptDir "index.html"
+    if (Test-Path -LiteralPath $indexPath) {
+        $indexHtml = Read-Utf8Text $indexPath
+        $indexHtml = $indexHtml -replace 'View All \(\d+\)', "View All ($totalCount)"
+        $indexHtml = $indexHtml -replace '\b\d+\+\s*Laptops\b', "$totalCount+ Laptops"
 
-# Create clean URL directories (inventory/, sell/, privacy/) for GitHub Pages
-$dirs = @("inventory", "sell", "privacy")
-foreach ($d in $dirs) {
-    if (-not (Test-Path "$pwd\$d")) {
-        New-Item -ItemType Directory -Path "$pwd\$d" -Force | Out-Null
+        # Choose top 5 visually distinct in-stock items (prefer distinct brands with valid eBay CDN images)
+        $withCdn = @($items | Where-Object { $_.Img -and ($_.Img -match '^https://i\.ebayimg\.com/') })
+        if ($withCdn.Count -lt 5) { $withCdn = @($items) }
+
+        $pickedCollage = [System.Collections.Generic.List[object]]::new()
+        $usedBrands = @{}
+        $usedIds = @{}
+        foreach ($cand in ($withCdn | Sort-Object -Property @{ Expression = { $_.NumPrice }; Descending = $true }, @{ Expression = { $_.Watchers }; Descending = $true })) {
+            if ($pickedCollage.Count -ge 5) { break }
+            $b = Detect-BrandName ([string]$cand.Title)
+            if ($b -ne "Other" -and -not $usedBrands.ContainsKey($b)) {
+                $usedBrands[$b] = $true
+                $usedIds[[string]$cand.ItemId] = $true
+                $pickedCollage.Add($cand)
+            }
+        }
+        foreach ($cand in ($withCdn | Sort-Object -Property @{ Expression = { $_.NumPrice }; Descending = $true })) {
+            if ($pickedCollage.Count -ge 5) { break }
+            if (-not $usedIds.ContainsKey([string]$cand.ItemId)) {
+                $usedIds[[string]$cand.ItemId] = $true
+                $pickedCollage.Add($cand)
+            }
+        }
+
+        if ($pickedCollage.Count -gt 0) {
+            $heroIt = $pickedCollage[0]
+            $heroImg = Optimize-EbayImg ([string]$heroIt.Img)
+            $heroPrice = "&pound;" + ([double]$heroIt.NumPrice).ToString("N2", [System.Globalization.CultureInfo]::GetCultureInfo("en-GB"))
+            $heroTitle = [System.Net.WebUtility]::HtmlEncode([string]$heroIt.Title)
+            $heroUrl = [string]$heroIt.Url
+            $heroWatchTxt = if ([int]$heroIt.Watchers -gt 0) { "$($heroIt.Watchers) watching" } else { "Active" }
+
+            $indexHtml = [regex]::Replace($indexHtml, 'id="heroStockImg"\s+src="[^"]*"\s+alt="[^"]*"', [System.Text.RegularExpressions.MatchEvaluator]{ param($m) "id=`"heroStockImg`" src=`"$heroImg`" alt=`"$heroTitle`"" })
+            $indexHtml = [regex]::Replace($indexHtml, 'id="heroStockWatcherText">[^<]*<', [System.Text.RegularExpressions.MatchEvaluator]{ param($m) "id=`"heroStockWatcherText`">$heroWatchTxt<" })
+            $indexHtml = [regex]::Replace($indexHtml, 'id="heroStockPrice">[^<]*<', [System.Text.RegularExpressions.MatchEvaluator]{ param($m) "id=`"heroStockPrice`">$heroPrice<" })
+            $indexHtml = [regex]::Replace($indexHtml, 'id="heroStockTitle">[^<]*<', [System.Text.RegularExpressions.MatchEvaluator]{ param($m) "id=`"heroStockTitle`">$heroTitle<" })
+            $indexHtml = [regex]::Replace($indexHtml, 'id="heroStockLink"\s+href="[^"]*"', [System.Text.RegularExpressions.MatchEvaluator]{ param($m) "id=`"heroStockLink`" href=`"$heroUrl`"" })
+        }
+
+        if ($pickedCollage.Count -ge 5) {
+            $collageSb = [System.Text.StringBuilder]::new()
+            for ($ci = 0; $ci -lt 5; $ci++) {
+                $cit = $pickedCollage[$ci]
+                $cls = if ($ci -lt 2) { "collage-item collage-item-large" } else { "collage-item collage-item-medium" }
+                $cImg = Optimize-EbayImg ([string]$cit.Img)
+                $cPrice = "&pound;" + ([double]$cit.NumPrice).ToString("N2", [System.Globalization.CultureInfo]::GetCultureInfo("en-GB"))
+                $cTitle = [System.Net.WebUtility]::HtmlEncode([string]$cit.Title)
+                $cUrl = [string]$cit.Url
+                [void]$collageSb.AppendLine(@"
+          <!-- Item $($cit.ItemId) -->
+          <a href="$cUrl" target="_blank" rel="noopener" class="$cls">
+            <img src="$cImg" alt="$cTitle" loading="lazy" referrerpolicy="no-referrer">
+            <div class="collage-overlay">
+              <span class="collage-price-tag">$cPrice</span>
+              <h3 class="collage-title">$cTitle</h3>
+              <span class="collage-link-text">View Listing on eBay <i class="fa-solid fa-arrow-right"></i></span>
+            </div>
+          </a>
+"@)
+            }
+            $collagePattern = '(?s)(<div class="collage-grid" id="homeCollageGrid">).*?(</div>\s*\r?\n\s*<div style="text-align: center; margin-top: 36px;">)'
+            $collageInner = $collageSb.ToString()
+            $indexHtml = [regex]::Replace($indexHtml, $collagePattern, [System.Text.RegularExpressions.MatchEvaluator]{ param($m) $m.Groups[1].Value + "`n" + $collageInner + "        " + $m.Groups[2].Value })
+        }
+
+        [System.IO.File]::WriteAllText($indexPath, $indexHtml, $utf8NoBom)
     }
-}
 
-Copy-Item -Path "$pwd\inventory.html" -Destination "$pwd\inventory\index.html" -Force
-if (Test-Path "$pwd\sell.html") {
-    Copy-Item -Path "$pwd\sell.html" -Destination "$pwd\sell\index.html" -Force
-}
-if (Test-Path "$pwd\privacy.html") {
-    Copy-Item -Path "$pwd\privacy.html" -Destination "$pwd\privacy\index.html" -Force
-}
+    # Mirror clean URL directories (inventory/, sell/, privacy/)
+    foreach ($d in @("inventory", "sell", "privacy")) {
+        $dp = Join-Path $scriptDir $d
+        if (-not (Test-Path -LiteralPath $dp)) { New-Item -ItemType Directory -Path $dp -Force | Out-Null }
+    }
+    Copy-Item -LiteralPath (Join-Path $scriptDir "inventory.html") -Destination (Join-Path $scriptDir "inventory\index.html") -Force
+    if (Test-Path -LiteralPath (Join-Path $scriptDir "sell.html")) {
+        Copy-Item -LiteralPath (Join-Path $scriptDir "sell.html") -Destination (Join-Path $scriptDir "sell\index.html") -Force
+    }
+    if (Test-Path -LiteralPath (Join-Path $scriptDir "privacy.html")) {
+        Copy-Item -LiteralPath (Join-Path $scriptDir "privacy.html") -Destination (Join-Path $scriptDir "privacy\index.html") -Force
+    }
 
-Write-Host "Successfully built inventory.html and mirrored clean directories (inventory/, sell/, privacy/) with $totalCount listings!"
+    Write-Host "Successfully built inventory.html, refreshed index.html Hero & 5-item Collage, and mirrored clean routes!"
+} finally {
+    Pop-Location
+}

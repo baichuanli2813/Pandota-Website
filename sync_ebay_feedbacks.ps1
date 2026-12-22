@@ -167,7 +167,7 @@ try {
         $html = $html -replace 'id="feature-sales-count"[^>]*>[^<]+<', "id=`"feature-sales-count`">$($itemsSold.TrimEnd('+'))<"
         $html = $html -replace 'id="feature-followers-count"[^>]*>[^<]+<', "id=`"feature-followers-count`">$followers<"
         $html = $html -replace 'id="fb-summary-sold"[^>]*>[^<]+<', "id=`"fb-summary-sold`">$itemsSold Items Sold<"
-        $html = $html -replace 'content="Pandota Ltd is a top-rated UK VAT registered eBay seller \(Est\. 2013\) with [^ ]+ positive feedback and over [^ ]+ items sold\.', "content=`"Pandota Ltd is a top-rated UK VAT registered eBay seller (Est. 2013) with $fbPercent positive feedback and over $itemsSold items sold."
+        $html = $html -replace 'content="Pandota Ltd is a top-rated UK VAT registered eBay seller in Birmingham with [^ ]+ positive feedback and over [^ ]+ items sold\.', "content=`"Pandota Ltd is a top-rated UK VAT registered eBay seller in Birmingham with $fbPercent positive feedback and over $itemsSold items sold."
 
         $html = $html -replace 'id="fb-total-score">[\d,]+<', "id=`"fb-total-score`">$totalScore<"
         $html = $html -replace 'id="fb-1m-pos">[\d,]+<', "id=`"fb-1m-pos`">$p1m<"

@@ -512,7 +512,7 @@ $cardsHtml
             <span>PANDOTA</span>
           </a>
           <p class="footer-tagline">
-            Specialist UK retailer of high-performance laptops, mobile workstations, and gaming rigs on eBay since 2013.
+            Birmingham-based UK specialist in high-performance laptops, mobile workstations, and gaming rigs.
           </p>
         </div>
 

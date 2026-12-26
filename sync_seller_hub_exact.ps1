@@ -1,389 +1,247 @@
 # ==============================================================================
-# Pandota Ltd - Direct eBay Seller Hub Synchronizer (In-Stock Only: Qty >= 1)
-# Fetches ALL active GTC pages, parallel GetItem enrichment, 3Dsellers 30d views,
-# optimized 500px EPS thumbnails, feedback stats, and clean UTF-8 (no BOM) output.
+# Pandota Ltd - eBay catalogue sync for pandota.co.uk (in-stock only: Qty >= 1)
+#
+# Primary source: the public catalogue on pandota-lon1. No eBay sign-in and no eBay calls from here, so GitHub Actions
+# needs no eBay secrets.
+# Fallback, on a PC only: eBay itself, if a sign-in of its own is set in EBAY_READONLY_CLIENT_ID, EBAY_READONLY_CLIENT_SECRET
+# and EBAY_READONLY_REFRESH_TOKEN. It asks for a token that can only read listings. Never put the suite's main sign-in here
+# or into GitHub: that one can refund orders and end listings.
+#
+# If neither gives a complete list with at least one item, the script stops before it writes anything, so an outage never
+# empties the website. It stops too if more than 70% of the listings of the last sync are gone (see step 2).
 # ==============================================================================
 
 $ErrorActionPreference = "Stop"
 $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 $scriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
+$catalogUrl = if ($env:PANDOTA_CATALOG_URL) { $env:PANDOTA_CATALOG_URL } else { "https://messages-pwa.pandota.co.uk/api/public-active-catalog" }
 Push-Location $scriptDir
 
 try {
     Write-Host "====================================================="
-    Write-Host "  PANDOTA LTD - DIRECT SELLER HUB SYNCHRONIZER       "
+    Write-Host "  PANDOTA LTD - WEBSITE CATALOGUE SYNC               "
     Write-Host "====================================================="
 
-    # 1. Load eBay Credentials (env vars -> local json -> shared suite json)
-    $appId = $env:EBAY_APP_ID
-    $devId = $env:EBAY_DEV_ID
-    $certId = $env:EBAY_CERT_ID
-    $token = $env:EBAY_USER_TOKEN
-    $creds = $null
-
-    if (-not $token -or -not $appId) {
-        $candidatePaths = @(
-            (Join-Path $scriptDir "ebay_credentials.json"),
-            (Join-Path $scriptDir "..\_shared\credentials\ebay_credentials.json")
-        )
-        foreach ($cp in $candidatePaths) {
-            if (Test-Path -LiteralPath $cp) {
-                $rawCred = [System.IO.File]::ReadAllText($cp, [System.Text.Encoding]::UTF8).TrimStart([char]0xFEFF)
-                $creds = $rawCred | ConvertFrom-Json
-                if (-not $appId) { $appId = $creds.AppId }
-                if (-not $devId) { $devId = $creds.DevId }
-                if (-not $certId) { $certId = $creds.CertId }
-                if (-not $token) { $token = $creds.UserToken }
-                if ($token -and $appId) { break }
-            }
-        }
-    }
-
-    if (-not $token -or -not $appId -or -not $devId -or -not $certId) {
-        Write-Error "Error: eBay API credentials not available in environment variables or ebay_credentials.json."
-        exit 1
-    }
-
-    # Helper: optimize eBay image URLs to fast ~50-75KB 500px thumbnails
+    # eBay photos as fast ~50-75KB 500px thumbnails
     function Optimize-EbayImageUrl([string]$url) {
         if (-not $url) { return "" }
-        $u = $url.Trim()
-        $u = $u.Replace('/thumbs/', '/')
-        if ($u -match '\$_57\.JPG') {
-            $u = $u.Replace('$_57.JPG', '$_12.JPG')
-        }
-        $u = $u -replace 's-l\d+\.(jpg|webp|png)', 's-l500.jpg'
-        $u = $u.Replace('.webp', '.jpg')
-        return $u
+        $u = $url.Trim().Replace('/thumbs/', '/')
+        $u = $u -replace '\$_\d+\.JPG', '$$_12.JPG'
+        $u = $u -replace 's-l\d+\.(jpg|jpeg|webp|png)', 's-l500.jpg'
+        return $u.Replace('.webp', '.jpg')
     }
 
-    # Helper: send eBay Trading XML request via .NET HttpClient (zero temp files)
-    Add-Type -AssemblyName System.Net.Http
-    $httpClient = [System.Net.Http.HttpClient]::new()
-    $httpClient.Timeout = [System.TimeSpan]::FromSeconds(30)
-
-    function New-TradingRequest([string]$callName, [string]$xmlBody) {
-        $req = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Post, "https://api.ebay.com/ws/api.dll")
-        [void]$req.Headers.TryAddWithoutValidation("X-EBAY-API-COMPATIBILITY-LEVEL", "967")
-        [void]$req.Headers.TryAddWithoutValidation("X-EBAY-API-DEV-NAME", $devId)
-        [void]$req.Headers.TryAddWithoutValidation("X-EBAY-API-APP-NAME", $appId)
-        [void]$req.Headers.TryAddWithoutValidation("X-EBAY-API-CERT-NAME", $certId)
-        [void]$req.Headers.TryAddWithoutValidation("X-EBAY-API-CALL-NAME", $callName)
-        [void]$req.Headers.TryAddWithoutValidation("X-EBAY-API-SITEID", "3")
-        $req.Content = [System.Net.Http.StringContent]::new($xmlBody, [System.Text.Encoding]::UTF8, "text/xml")
-        return $req
+    function Get-ConditionLabel([string]$id, [string]$name) {
+        if ($id -eq "1000" -or $name -match "Brand New|New$") { return "New" }
+        if ($id -eq "1500" -or $name -match "Opened|Open Box|Never Used|New other") { return "Opened - never used" }
+        if ($id -eq "7000" -or $name -match "Parts|Faulty|not working") { return "For parts or not working" }
+        return "Used"
     }
 
-    Write-Host "Fetching ALL active in-stock listings from eBay Seller Hub..."
-    $allInStockItems = [System.Collections.Generic.List[object]]::new()
-    $seenIds = @{}
-    $page = 1
-    $totalPages = 1
+    # PowerShell 7 turns dates in JSON into DateTime objects, PowerShell 5.1 leaves them as text
+    function ConvertTo-IsoText($value) {
+        if ($value -is [DateTime]) { return $value.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ", [System.Globalization.CultureInfo]::InvariantCulture) }
+        return [string]$value
+    }
 
-    do {
-        $xmlReq = @"
-<?xml version="1.0" encoding="utf-8"?>
-<GetMyeBaySellingRequest xmlns="urn:ebay:apis:eBLBaseComponents">
-  <RequesterCredentials>
-    <eBayAuthToken>$token</eBayAuthToken>
-  </RequesterCredentials>
-  <ActiveList>
-    <Include>true</Include>
-    <Pagination>
-      <EntriesPerPage>200</EntriesPerPage>
-      <PageNumber>$page</PageNumber>
-    </Pagination>
-  </ActiveList>
-  <DetailLevel>ReturnAll</DetailLevel>
-</GetMyeBaySellingRequest>
-"@
-        $reqMsg = New-TradingRequest "GetMyeBaySelling" $xmlReq
-        $respMsg = $httpClient.SendAsync($reqMsg).GetAwaiter().GetResult()
-        $rawResp = $respMsg.Content.ReadAsStringAsync().GetAwaiter().GetResult()
-        $reqMsg.Dispose()
-        $respMsg.Dispose()
-
-        [xml]$doc = $rawResp
-        $ack = [string]$doc.GetMyeBaySellingResponse.Ack
-        if ($ack -ne "Success" -and $ack -ne "Warning") {
-            Write-Host "API Notice on page ${page}: $($doc.GetMyeBaySellingResponse.Errors.LongMessage)"
-            break
+    # pandota-lon1 answers at once with the list it has, and only then reads eBay again. So the first answer after a quiet time
+    # can be an error or a list that is some hours old, and asking again a little later gets the new one
+    function Get-CloudCatalog {
+        $tries = 4
+        $wait = if ($env:PANDOTA_CATALOG_RETRY_SEC) { [int]$env:PANDOTA_CATALOG_RETRY_SEC } else { 25 }
+        for ($try = 1; ; $try++) {
+            try {
+                $feed = Invoke-RestMethod -Uri $catalogUrl -Headers @{ "User-Agent" = "PandotaSync/1.0" } -TimeoutSec 30
+                if (-not $feed -or -not $feed.ok) { throw "the answer was not ok" }
+                $rows = @($feed.items | Where-Object { $_ })
+                if ($rows.Count -ne [int]$feed.count) { throw "the list is incomplete ($($rows.Count) of $($feed.count))" }
+                $made = [DateTime]::Parse((ConvertTo-IsoText $feed.updated_at), [System.Globalization.CultureInfo]::InvariantCulture).ToUniversalTime()
+                $minutes = [int]([DateTime]::UtcNow - $made).TotalMinutes
+                if ($minutes -le 30 -or $try -ge $tries) {
+                    Write-Host "The list on pandota-lon1 is $minutes minutes old."
+                    return $rows
+                }
+                Write-Host "The list on pandota-lon1 is $minutes minutes old. Asking for a newer one..."
+            } catch {
+                if ($try -ge $tries) { throw }
+                Write-Host "Try $try of ${tries}: $($_.Exception.Message)"
+            }
+            Start-Sleep -Seconds $wait
         }
+    }
 
-        $activeList = $doc.GetMyeBaySellingResponse.ActiveList
-        $totalPages = [int]$activeList.PaginationResult.TotalNumberOfPages
-        $itemsOnPage = $activeList.ItemArray.Item
-        if ($itemsOnPage) {
-            if ($itemsOnPage -isnot [System.Array]) { $itemsOnPage = @($itemsOnPage) }
-            foreach ($item in $itemsOnPage) {
-                $qtyAvail = [int]$item.QuantityAvailable
-                if ($qtyAvail -lt 1) { continue }
+    # eBay sends the fullest listings first, 200 per page
+    $listingQuery = @'
+query SellerListingSearch($search: SellerActiveListingSearchInput) {
+  sellerListingSearch {
+    __typename
+    activeListings(searchInput: $search) {
+      __typename
+      ... on SellerListings {
+        listings {
+          listingId
+          listing {
+            __typename
+            listingId
+            items {
+              itemTerms {
+                availability { quantityAvailable }
+                pricingTerms { fixedPrice { original { value } } }
+              }
+            }
+            relistParentListingId
+            listingTerms { lifecycleTerms { startAt } }
+            sellerProduct {
+              title
+              images { ebayImageUrl order }
+              itemCondition { itemConditionId displayName }
+            }
+          }
+        }
+        pagination { nextCursor }
+      }
+      ... on SellerListingSearchInvalidInput { errorCode errorMessage }
+    }
+  }
+}
+'@
 
-                $itemId = [string]$item.ItemID
-                if (-not $itemId -or $seenIds.ContainsKey($itemId)) { continue }
-                $seenIds[$itemId] = $true
+    function Get-EbayCatalog {
+        if ($env:GITHUB_ACTIONS) { throw "eBay is not asked directly from GitHub" }
+        $id = $env:EBAY_READONLY_CLIENT_ID; $secret = $env:EBAY_READONLY_CLIENT_SECRET; $refresh = $env:EBAY_READONLY_REFRESH_TOKEN
+        if (-not $id -or -not $secret -or -not $refresh) { throw "no read-only eBay sign-in is set on this PC" }
+        $basic = [Convert]::ToBase64String([System.Text.Encoding]::ASCII.GetBytes("${id}:${secret}"))
+        $grant = Invoke-RestMethod -Method Post -Uri "https://api.ebay.com/identity/v1/oauth2/token" -Headers @{ Authorization = "Basic $basic" } -ContentType "application/x-www-form-urlencoded" -TimeoutSec 20 -Body @{
+            grant_type = "refresh_token"; refresh_token = $refresh; scope = "https://api.ebay.com/oauth/api_scope/sell.listing.read"
+        }
+        $headers = @{ Authorization = "Bearer $($grant.access_token)"; "X-EBAY-C-MARKETPLACE-ID" = "EBAY_GB"; Accept = "application/json" }
 
-                $title = [string]$item.Title
-                $rawPrice = [string]$item.SellingStatus.CurrentPrice.'#text'
-                $priceNum = 0.0
-                [void][double]::TryParse($rawPrice, [System.Globalization.NumberStyles]::Any, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$priceNum)
-                $pound = [string][char]0x00A3
-                $priceStr = $pound + $priceNum.ToString("N2", [System.Globalization.CultureInfo]::GetCultureInfo("en-GB"))
+        $rows = [System.Collections.Generic.List[object]]::new()
+        $cursor = $null
+        for ($page = 0; $page -lt 50; $page++) {
+            $paging = if ($cursor) { @{ pageCursor = $cursor; pageIndex = $page } } else { @{ maxPageSize = 200 } }
+            $body = @{ query = $listingQuery; variables = @{ search = @{ sort = @{ field = "AVAILABLE_QUANTITY"; sortOrder = "DESC" }; pagination = $paging } } } | ConvertTo-Json -Depth 8
+            $answer = Invoke-RestMethod -Method Post -Uri "https://graphqlapi.ebay.com/graphql" -Headers $headers -ContentType "application/json" -Body $body -TimeoutSec 60
+            # eBay answers HTTP 200 even when it refuses, so errors have to be looked for
+            if ($answer.errors) { throw "eBay refused: $($answer.errors[0].message)" }
+            $result = $answer.data.sellerListingSearch.activeListings
+            if (-not $result -or $result.__typename -ne "SellerListings") { throw "eBay sent no listings: $($result.errorMessage)" }
 
-                $watchers = 0
-                if ($item.WatchCount) { [void][int]::TryParse([string]$item.WatchCount, [ref]$watchers) }
-
-                $img = ""
-                if ($item.PictureDetails.GalleryURL) {
-                    $img = Optimize-EbayImageUrl ([string]$item.PictureDetails.GalleryURL)
-                } elseif ($item.PictureDetails.PictureURL) {
-                    $picNode = $item.PictureDetails.PictureURL
-                    $firstPic = if ($picNode -is [System.Array]) { [string]$picNode[0] } else { [string]$picNode }
-                    $img = Optimize-EbayImageUrl $firstPic
-                }
-
-                $startTime = ""
-                if ($item.ListingDetails -and $item.ListingDetails.StartTime) {
-                    $startTime = [string]$item.ListingDetails.StartTime
-                }
-
-                $allInStockItems.Add([PSCustomObject]@{
-                    ItemId         = $itemId
-                    Title          = $title
-                    Price          = $priceStr
-                    NumPrice       = $priceNum
-                    AvailableQty   = $qtyAvail
-                    Url            = "https://www.ebay.co.uk/itm/$itemId"
-                    Img            = $img
-                    Watchers       = $watchers
-                    Condition      = "Used"
-                    StartTime      = $startTime
-                    RelistParentID = ""
-                    Views          = 0
-                    IsJustListed   = $false
+            $lastQty = $null
+            foreach ($ref in @($result.listings)) {
+                $l = $ref.listing
+                if (-not $l) { continue }
+                $qty = [int](($l.items | ForEach-Object { $_.itemTerms.availability.quantityAvailable } | Measure-Object -Sum).Sum)
+                $lastQty = $qty
+                if ($qty -lt 1) { continue }
+                $pic = @($l.sellerProduct.images | Sort-Object order | Where-Object { $_.ebayImageUrl } | Select-Object -First 1)
+                $rows.Add([PSCustomObject]@{
+                    item_id = $l.listingId; title = $l.sellerProduct.title; price = @($l.items)[0].itemTerms.pricingTerms.fixedPrice.original.value; quantity = $qty
+                    condition_id = $l.sellerProduct.itemCondition.itemConditionId; condition = $l.sellerProduct.itemCondition.displayName
+                    photos_500 = @($pic | ForEach-Object { $_.ebayImageUrl }); start_time = $l.listingTerms.lifecycleTerms.startAt
+                    relist_parent_id = $l.relistParentListingId; views_30d = $null; watchers = $null
                 })
             }
+            $cursor = $result.pagination.nextCursor
+            if (-not $cursor -or ($null -ne $lastQty -and $lastQty -lt 1)) { return $rows.ToArray() }
         }
+        throw "eBay sent more pages than expected"
+    }
 
-        Write-Host "Page $page of $totalPages checked ($($allInStockItems.Count) in-stock items found so far)"
-        $page++
-    } while ($page -le $totalPages -and $page -le 50)
+    # 1. Fetch the catalogue
+    $source = "pandota-lon1"
+    $rows = @()
+    try {
+        $rows = @(Get-CloudCatalog)
+    } catch {
+        Write-Host "Catalogue on pandota-lon1: $($_.Exception.Message)"
+        try {
+            $source = "eBay (read-only sign-in)"
+            $rows = @(Get-EbayCatalog)
+        } catch {
+            Write-Host "Directly from eBay: $($_.Exception.Message)"
+            $rows = @()
+        }
+    }
+
+    $culture = [System.Globalization.CultureInfo]::InvariantCulture
+    $allInStockItems = [System.Collections.Generic.List[object]]::new()
+    $seenIds = @{}
+    foreach ($r in $rows) {
+        $itemId = [string]$r.item_id
+        $priceNum = 0.0
+        [void][double]::TryParse([System.Convert]::ToString($r.price, $culture), [System.Globalization.NumberStyles]::Any, $culture, [ref]$priceNum)
+        if ($itemId -notmatch '^\d+$' -or $seenIds.ContainsKey($itemId) -or [int]$r.quantity -lt 1 -or $priceNum -le 0 -or -not $r.title) { continue }
+        $seenIds[$itemId] = $true
+        $allInStockItems.Add([PSCustomObject]@{
+            ItemId         = $itemId
+            Title          = [string]$r.title
+            Price          = [string][char]0x00A3 + $priceNum.ToString("N2", [System.Globalization.CultureInfo]::GetCultureInfo("en-GB"))
+            NumPrice       = $priceNum
+            AvailableQty   = [int]$r.quantity
+            Url            = "https://www.ebay.co.uk/itm/$itemId"
+            Img            = Optimize-EbayImageUrl ([string]@($r.photos_500)[0])
+            Watchers       = $r.watchers
+            Condition      = Get-ConditionLabel ([string]$r.condition_id) ([string]$r.condition)
+            StartTime      = ConvertTo-IsoText $r.start_time
+            RelistParentID = [string]$r.relist_parent_id
+            Views          = [int]$r.views_30d
+            IsJustListed   = $false
+        })
+    }
 
     if ($allInStockItems.Count -eq 0) {
-        Write-Error "Aborting: 0 in-stock items retrieved from eBay Seller Hub. Refusing to overwrite live catalog."
+        Write-Error "Aborting: 0 in-stock items retrieved. Refusing to overwrite the live catalogue."
         exit 1
     }
+    Write-Host "Retrieved $($allInStockItems.Count) in-stock items from $source."
 
-    Write-Host "`nRetrieved $($allInStockItems.Count) active in-stock items across $($page - 1) page(s). Enriching via parallel GetItem..."
-
-    # 2. Parallel GetItem enrichment (batches of 10 in memory, zero temp files)
-    $condsMap = [ordered]@{}
-    $batchSize = 10
-    for ($idx = 0; $idx -lt $allInStockItems.Count; $idx += $batchSize) {
-        $endIdx = [Math]::Min($idx + $batchSize - 1, $allInStockItems.Count - 1)
-        $batch = @()
-        for ($j = $idx; $j -le $endIdx; $j++) {
-            $it = $allInStockItems[$j]
-            $xmlReq = @"
-<?xml version="1.0" encoding="utf-8"?>
-<GetItemRequest xmlns="urn:ebay:apis:eBLBaseComponents">
-  <RequesterCredentials>
-    <eBayAuthToken>$token</eBayAuthToken>
-  </RequesterCredentials>
-  <ItemID>$($it.ItemId)</ItemID>
-  <DetailLevel>ItemReturnAttributes</DetailLevel>
-</GetItemRequest>
-"@
-            $reqMsg = New-TradingRequest "GetItem" $xmlReq
-            $task = $httpClient.SendAsync($reqMsg)
-            $batch += @{ Item = $it; Req = $reqMsg; Task = $task }
-        }
-
-        foreach ($entry in $batch) {
-            $it = $entry.Item
-            $cond = "Used"
-            try {
-                $respMsg = $entry.Task.GetAwaiter().GetResult()
-                $rawResp = $respMsg.Content.ReadAsStringAsync().GetAwaiter().GetResult()
-                $respMsg.Dispose()
-                [xml]$doc = $rawResp
-                $itemObj = $doc.GetItemResponse.Item
-                if ($itemObj) {
-                    $cId = [string]$itemObj.ConditionID
-                    $cName = [string]$itemObj.ConditionDisplayName
-                    if ($cId -eq "1000" -or $cName -match "Brand New|New$") {
-                        $cond = "New"
-                    } elseif ($cId -eq "1500" -or $cName -match "Opened|Open Box|Never Used|New other") {
-                        $cond = "Opened - never used"
-                    } elseif ($cId -eq "7000" -or $cName -match "Parts|Faulty|not working") {
-                        $cond = "For parts or not working"
-                    } else {
-                        $cond = "Used"
-                    }
-
-                    if ($itemObj.PictureDetails -and $itemObj.PictureDetails.PictureURL) {
-                        $pNode = $itemObj.PictureDetails.PictureURL
-                        $livePic = if ($pNode -is [System.Array]) { [string]$pNode[0] } else { [string]$pNode }
-                        if ($livePic -and $livePic.Trim() -ne "") {
-                            $it.Img = Optimize-EbayImageUrl $livePic
-                        }
-                    }
-
-                    if (-not $it.StartTime -and $itemObj.ListingDetails -and $itemObj.ListingDetails.StartTime) {
-                        $it.StartTime = [string]$itemObj.ListingDetails.StartTime
-                    }
-
-                    if ($itemObj.RelistParentID) {
-                        $it.RelistParentID = [string]$itemObj.RelistParentID
-                    }
-                }
-            } catch {
-                Write-Host "GetItem notice for $($it.ItemId): $($_.Exception.Message)"
-            } finally {
-                $entry.Req.Dispose()
-            }
-            $it.Condition = $cond
-            $condsMap[$it.ItemId] = $cond
-        }
-    }
-
-    Write-Host "Finished parallel GetItem enrichment for all $($allInStockItems.Count) items."
-
-    # 3. Fetch 30-day Views (Tier 1: pandota-lon1 cached 3Dsellers endpoint; Tier 2: direct local 3Dsellers; Tier 3: EBAY_OAUTH_TOKEN)
-    $viewsLookup = @{}
-    $viewsSource = "none"
-
-    try {
-        $cloudReq = Invoke-RestMethod -Uri "https://messages-pwa.pandota.co.uk/api/public-storefront-stats" -Headers @{ "User-Agent" = "PandotaSync/1.0" } -TimeoutSec 20
-        if ($cloudReq -and $cloudReq.ok -and $cloudReq.views_30d_by_item) {
-            foreach ($prop in $cloudReq.views_30d_by_item.PSObject.Properties) {
-                $viewsLookup[$prop.Name] = [int]$prop.Value
-            }
-            if ($viewsLookup.Count -gt 0) {
-                $viewsSource = "pandota-lon1 (3Dsellers 30d)"
-            }
-        }
-    } catch {
-        Write-Host "Cloud views feed notice: $($_.Exception.Message)"
-    }
-
-    if ($viewsLookup.Count -lt 10) {
-        $tdsPath = Join-Path $scriptDir "..\_shared\credentials\3dsellers_credentials.json"
-        if (Test-Path -LiteralPath $tdsPath) {
-            try {
-                $tdsObj = [System.IO.File]::ReadAllText($tdsPath, [System.Text.Encoding]::UTF8).TrimStart([char]0xFEFF) | ConvertFrom-Json
-                $tdsTok = if ($tdsObj.api_token) { $tdsObj.api_token } else { $tdsObj.THREEDSELLERS_API_KEY }
-                if ($tdsTok) {
-                    $sellersRes = Invoke-RestMethod -Uri "https://api.3dsellers.com/v1/sellers?channel=ebay" -Headers @{ Authorization = "Bearer $tdsTok"; Accept = "application/json" } -TimeoutSec 15
-                    $sellerArr = if ($sellersRes.data) { $sellersRes.data } else { $sellersRes }
-                    if ($sellerArr -and $sellerArr.Count -gt 0) {
-                        $sellerId = $sellerArr[0].id
-                        $toIso = [DateTime]::UtcNow.AddDays(-1).ToString("yyyy-MM-dd")
-                        $fromIso = [DateTime]::UtcNow.AddDays(-30).ToString("yyyy-MM-dd")
-                        $ids = @($allInStockItems | ForEach-Object { $_.ItemId })
-                        for ($i = 0; $i -lt $ids.Count; $i += 200) {
-                            $end = [Math]::Min($i + 199, $ids.Count - 1)
-                            $csvIds = ($ids[$i..$end]) -join ","
-                            $tUrl = "https://api.3dsellers.com/v1/sellers/$sellerId/listing-traffic?from=$fromIso&to=$toIso&listingIds=$csvIds"
-                            $tRes = Invoke-RestMethod -Uri $tUrl -Headers @{ Authorization = "Bearer $tdsTok"; Accept = "application/json" } -TimeoutSec 20
-                            $rows = if ($tRes.data) { $tRes.data } elseif ($tRes.listings) { $tRes.listings } else { @() }
-                            foreach ($row in $rows) {
-                                $lid = [string]$row.listingId
-                                if ($lid) { $viewsLookup[$lid] = [int]$row.pageViews }
-                            }
-                        }
-                        if ($viewsLookup.Count -gt 0) { $viewsSource = "local 3Dsellers 30d" }
-                    }
-                }
-            } catch {
-                Write-Host "Direct 3Dsellers traffic note: $($_.Exception.Message)"
-            }
-        }
-    }
-
-    if ($viewsLookup.Count -lt 10) {
-        $oauthToken = $env:EBAY_OAUTH_TOKEN
-        if ($oauthToken) {
-            $oauthToken = $oauthToken.Trim()
-            if ($oauthToken -match '^Bearer\s+(.*)$') { $oauthToken = $matches[1] }
-        }
-        if (-not $oauthToken -and $creds -and $creds.OAuthUserToken) {
-            $oauthToken = ([string]$creds.OAuthUserToken).Trim()
-        }
-        if ($oauthToken -and $oauthToken.Length -gt 20) {
-            try {
-                $now = [DateTime]::UtcNow
-                $startDate = $now.AddDays(-30).ToString("yyyyMMdd")
-                $endDate = $now.ToString("yyyyMMdd")
-                $filterParam = [System.Uri]::EscapeDataString("marketplace_ids:{EBAY_GB},date_range:[$startDate..$endDate]")
-                $analyticsUrl = "https://api.ebay.com/sell/analytics/v1/traffic_report?dimension=LISTING&metric=LISTING_VIEWS_TOTAL&filter=$filterParam"
-                $analyticsResp = Invoke-RestMethod -Uri $analyticsUrl -Method Get -Headers @{ Authorization = "Bearer $oauthToken"; Accept = "application/json" } -TimeoutSec 15
-                if ($analyticsResp -and $analyticsResp.records) {
-                    foreach ($rec in $analyticsResp.records) {
-                        $viewsLookup[[string]$rec.dimensionValues[0].value] = [int]$rec.metricValues[0].value
-                    }
-                    if ($viewsLookup.Count -gt 0) { $viewsSource = "eBay Analytics OAuth 30d" }
-                }
-            } catch {
-                Write-Host "Analytics OAuth note: $($_.Exception.Message)"
-            }
-        }
-    }
-
-    # Load prior dataset as fallback only when live views absent
-    $existingViewsMap = @{}
-    $existingStartTimeMap = @{}
-    $existingRelistMap = @{}
-    if (Test-Path -LiteralPath "all_82_with_exact_scraped_prices.json") {
+    # 2. The list of the last sync
+    $previous = @{}
+    $previousPath = Join-Path $scriptDir "all_82_with_exact_scraped_prices.json"
+    if (Test-Path -LiteralPath $previousPath) {
         try {
-            $prevRaw = [System.IO.File]::ReadAllText((Join-Path $scriptDir "all_82_with_exact_scraped_prices.json"), [System.Text.Encoding]::UTF8).TrimStart([char]0xFEFF)
-            $prevItems = $prevRaw | ConvertFrom-Json
-            foreach ($pi in $prevItems) {
-                if ($pi.Views -and [int]$pi.Views -gt 0) { $existingViewsMap[[string]$pi.ItemId] = [int]$pi.Views }
-                if ($pi.StartTime) { $existingStartTimeMap[[string]$pi.ItemId] = [string]$pi.StartTime }
-                if ($pi.PSObject.Properties['RelistParentID'] -and $pi.RelistParentID) { $existingRelistMap[[string]$pi.ItemId] = [string]$pi.RelistParentID }
-            }
+            $prevItems = [System.IO.File]::ReadAllText($previousPath, [System.Text.Encoding]::UTF8).TrimStart([char]0xFEFF) | ConvertFrom-Json
+            foreach ($prevItem in $prevItems) { $previous[[string]$prevItem.ItemId] = $prevItem }
         } catch {}
     }
 
-    $nonZeroViews = 0
-    foreach ($it in $allInStockItems) {
-        $id = $it.ItemId
-        $v = 0
-        if ($viewsLookup.ContainsKey($id)) {
-            $v = [int]$viewsLookup[$id]
-        } elseif ($existingViewsMap.ContainsKey($id)) {
-            $v = [int]$existingViewsMap[$id]
-        }
-        $it.Views = $v
-        if ($v -gt 0) { $nonZeroViews++ }
-
-        if (-not $it.StartTime -and $existingStartTimeMap.ContainsKey($id)) {
-            $it.StartTime = $existingStartTimeMap[$id]
-        }
-        if (-not $it.RelistParentID -and $existingRelistMap.ContainsKey($id)) {
-            $it.RelistParentID = $existingRelistMap[$id]
-        }
-
-        $isJust = $false
-        if (-not $it.RelistParentID -and $it.StartTime) {
-            try {
-                $stDate = [DateTime]::Parse($it.StartTime).ToUniversalTime()
-                $hours = ([DateTime]::UtcNow - $stDate).TotalHours
-                if ($hours -ge 0 -and $hours -le 24) { $isJust = $true }
-            } catch {}
-        }
-        $it.IsJustListed = $isJust
+    # Losing more than 70% of the shop at once is taken for a fault on the way here
+    if ($previous.Count -ge 10 -and $allInStockItems.Count -lt 0.3 * $previous.Count -and $env:PANDOTA_ALLOW_CATALOG_DROP -ne "1") {
+        Write-Error "Aborting: only $($allInStockItems.Count) in-stock items, and the last sync had $($previous.Count). If that is right, run it again with PANDOTA_ALLOW_CATALOG_DROP=1, or on GitHub with 'allow_big_drop' ticked."
+        exit 1
     }
 
-    Write-Host "Views source: $viewsSource ($nonZeroViews / $($allInStockItems.Count) items > 0 views)"
+    # What the source left out (views, watchers, dates) comes from the last sync
+    $nonZeroViews = 0
+    $condsMap = [ordered]@{}
+    foreach ($it in $allInStockItems) {
+        $prev = $previous[$it.ItemId]
+        if ($prev) {
+            if ($it.Views -lt 1 -and $prev.Views) { $it.Views = [int]$prev.Views }
+            if ($null -eq $it.Watchers -and $prev.Watchers) { $it.Watchers = $prev.Watchers }
+            if (-not $it.StartTime -and $prev.StartTime) { $it.StartTime = ConvertTo-IsoText $prev.StartTime }
+            if (-not $it.RelistParentID -and $prev.RelistParentID) { $it.RelistParentID = [string]$prev.RelistParentID }
+        }
+        $it.Watchers = [int]$it.Watchers
+        if ($it.Views -gt 0) { $nonZeroViews++ }
+        if (-not $it.RelistParentID -and $it.StartTime) {
+            try {
+                $hours = ([DateTime]::UtcNow - [DateTime]::Parse($it.StartTime, $culture).ToUniversalTime()).TotalHours
+                $it.IsJustListed = ($hours -ge 0 -and $hours -le 24)
+            } catch {}
+        }
+        $condsMap[$it.ItemId] = $it.Condition
+    }
+    Write-Host "Views: $nonZeroViews / $($allInStockItems.Count) items > 0"
 
     # Sort deterministically: price desc, watchers desc
     $sortedItems = @($allInStockItems | Sort-Object -Property @{ Expression = { $_.NumPrice }; Descending = $true }, @{ Expression = { $_.Watchers }; Descending = $true })
 
-    # Save JSONs in clean UTF-8 without BOM
-    [System.IO.File]::WriteAllText((Join-Path $scriptDir "all_82_with_exact_scraped_prices.json"), ($sortedItems | ConvertTo-Json -Depth 5), $utf8NoBom)
-    [System.IO.File]::WriteAllText((Join-Path $scriptDir "all_store_listings.json"), ($sortedItems | ConvertTo-Json -Depth 5), $utf8NoBom)
+    # Save JSONs in clean UTF-8 without BOM. -InputObject keeps a single item a list
+    $json = ConvertTo-Json -InputObject $sortedItems -Depth 5
+    [System.IO.File]::WriteAllText($previousPath, $json, $utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $scriptDir "all_store_listings.json"), $json, $utf8NoBom)
     [System.IO.File]::WriteAllText((Join-Path $scriptDir "official_scraped_ebay_conditions.json"), ($condsMap | ConvertTo-Json -Depth 3), $utf8NoBom)
 
     # Update sitemap.xml lastmod dynamically
@@ -395,9 +253,7 @@ try {
         [System.IO.File]::WriteAllText($sitemapPath, $sm, $utf8NoBom)
     }
 
-    $httpClient.Dispose()
-
-    # 4. Run Build, Feedback Sync, and Encoding Clean (same shell = PS 5.1 & pwsh 7 compatible)
+    # 3. Run Build, Feedback Sync, and Encoding Clean (same shell = PS 5.1 & pwsh 7 compatible)
     Write-Host "`nRebuilding inventory.html and refreshing index.html showcase..."
     & (Join-Path $scriptDir "build_site_from_100pct_scraped_ebay_page_conditions.ps1")
 
@@ -408,7 +264,7 @@ try {
     & (Join-Path $scriptDir "fix_both_encodings.ps1")
 
     Write-Host "`n====================================================="
-    Write-Host "  IN-STOCK (QTY >= 1) EXACT SYNC COMPLETE!           "
+    Write-Host "  IN-STOCK (QTY >= 1) SYNC COMPLETE!                 "
     Write-Host "====================================================="
 } finally {
     Pop-Location

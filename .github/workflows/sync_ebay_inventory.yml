@@ -5,6 +5,11 @@ on:
     # Runs automatically twice a day (at 06:00 and 18:00 UTC)
     - cron: '0 6,18 * * *'
   workflow_dispatch: # Allows manual 1-click trigger from GitHub web interface
+    inputs:
+      allow_big_drop:
+        description: "The shop really has more than 70% fewer listings than at the last committed sync"
+        type: boolean
+        default: false
   push:
     branches:
       - main
@@ -26,14 +31,12 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Run Official eBay Seller Hub Sync & Site Build
+      # Reads the public catalogue on pandota-lon1. Never add an eBay sign-in here: none is needed.
+      # If the catalogue cannot be read, this step fails and the website stays as it is.
+      - name: Sync Catalogue & Build Site
         shell: pwsh
         env:
-          EBAY_APP_ID: ${{ secrets.EBAY_APP_ID }}
-          EBAY_DEV_ID: ${{ secrets.EBAY_DEV_ID }}
-          EBAY_CERT_ID: ${{ secrets.EBAY_CERT_ID }}
-          EBAY_USER_TOKEN: ${{ secrets.EBAY_USER_TOKEN }}
-          EBAY_OAUTH_TOKEN: ${{ secrets.EBAY_OAUTH_TOKEN }}
+          PANDOTA_ALLOW_CATALOG_DROP: ${{ inputs.allow_big_drop && '1' || '' }}
         run: |
           Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
           pwsh -ExecutionPolicy Bypass -File .\sync_seller_hub_exact.ps1
